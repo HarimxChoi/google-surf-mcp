@@ -13,9 +13,10 @@ const server = createServer((request, response) => {
   articleRequests++;
   response.setHeader('Content-Type', 'text/html');
   response.end(`<html><title>Source network fixture</title><main><article><h1>Source network fixture</h1>
-    <p id="probe">ExecutedProbe: pending</p>${'<p>Public source reading preserves factual evidence and document provenance.</p>'.repeat(40)}
+    <p id="probe">ExecutedProbe: pending</p>
     </article></main><script>
     document.getElementById('probe').textContent='ExecutedProbe: true';
+    document.querySelector('article').insertAdjacentHTML('beforeend','<p>Public source reading preserves factual evidence and document provenance.</p>'.repeat(40));
     fetch('/private-fetch').catch(()=>{});
     fetch('/private-post',{method:'POST',body:'fixture'}).catch(()=>{});
     navigator.sendBeacon('/private-beacon','fixture');

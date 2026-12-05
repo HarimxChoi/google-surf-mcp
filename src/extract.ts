@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import { createRequire } from 'node:module';
 import { lookup } from 'node:dns/promises';
 import { BlockList, isIP } from 'node:net';
@@ -176,6 +177,7 @@ interface DiscoveryResult {
   result: ExtractResult | null;
   metadata?: DocumentMetadata;
   finalUrl?: string;
+  html?: { body: Buffer; charset?: string };
 }
 
 class SourceSizeError extends Error {}
@@ -418,7 +420,56 @@ async function discoverViaFetch(
     } };
   }
 
-  return { result: null, metadata, finalUrl: r.finalUrl };
+  return { result: null, metadata, finalUrl: r.finalUrl, html: { body: r.buf, charset } };
+}
+
+const STATIC_HTML_MIN_CHARS = 300;
+
+// Readability over the HTML discovery already fetched. jsdom runs no scripts and loads no
+// subresources. Anything short of a clean full_text article falls through to the browser.
+// Without a header charset, valid UTF-8 is read as UTF-8; otherwise jsdom sniffs the BOM
+// and <meta charset> like a browser.
+async function extractStaticHtml(
+  url: string,
+  discovery: DiscoveryResult,
+  maxChars: number,
+  fence: boolean,
+): Promise<ExtractResult | null> {
+  if (!discovery.html || process.env.SURF_EXTRACT_STATIC_HTML === 'false') return null;
+  const { JSDOM } = await import('jsdom');
+  const { Readability } = await import('@mozilla/readability');
+  const { body, charset } = discovery.html;
+  const label = charset ?? (isUtf8(body) ? 'utf-8' : undefined);
+  const { window } = new JSDOM(body, {
+    url: discovery.finalUrl ?? url,
+    contentType: label ? `text/html; charset=${label}` : 'text/html',
+  });
+  try {
+    const article = new Readability(window.document).parse();
+    if (!article?.content) return null;
+    const raw = turndown.turndown(article.content);
+    if (raw.length < STATIC_HTML_MIN_CHARS) return null;
+    const links = new window.DOMParser().parseFromString(article.content, 'text/html').querySelectorAll('a');
+    const linkLength = [...links].reduce((sum, link) => sum + (link.textContent?.length ?? 0), 0);
+    const quality = classifyExtractedText(article.title || '', raw, linkLength / Math.max(1, (article.textContent ?? '').length));
+    if (quality.extraction_quality !== 'full_text') return null;
+    const md = raw.slice(0, maxChars);
+    return {
+      url,
+      ...discovery.metadata,
+      title: discovery.metadata?.title || article.title || undefined,
+      authors: discovery.metadata?.authors || article.byline || undefined,
+      publication: discovery.metadata?.publication || article.siteName || undefined,
+      content: fence ? fenceUntrustedContent(md) : md,
+      excerpt: (article.excerpt || article.textContent || '').slice(0, 200).trim() || undefined,
+      length: md.length,
+      source_length: raw.length,
+      truncated: raw.length > maxChars,
+      ...quality,
+    };
+  } finally {
+    window.close();
+  }
 }
 
 export async function extract(
@@ -454,6 +505,9 @@ export async function extract(
     return discovered;
   }
   if (mode === 'metadata') return { url, extraction_quality: 'metadata_only' };
+
+  const staticHtml = await extractStaticHtml(url, discovery, maxChars, fence).catch(() => null);
+  if (staticHtml) return staticHtml;
 
   let page: Page | null = null;
   try {
