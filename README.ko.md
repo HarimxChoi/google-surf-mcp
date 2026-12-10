@@ -100,8 +100,9 @@ DB나 임베딩 모델 없이 검색·추출만 사용하려면 서버 환경변
 ## Supported AI providers and gateways
 
 - [OrcaRouter](https://www.orcarouter.ai/ref/ref_7fd137d6c7b30793af2f) (free models available)
+- [Nodecode](https://nodecode.ai/zero-data-retention) (Cyber v1, OpenAI 호환 API, 제로 데이터 보존)
 
-[선택 사항: LLM 기반 복구·OrcaRouter 설정](./guides/configuration.md#orcarouter)
+[선택 사항: LLM 기반 복구·OrcaRouter 설정](./guides/configuration.md#orcarouter) · [Nodecode 설정](./guides/configuration.md#nodecode)
 
 ## Tools
 
@@ -148,7 +149,7 @@ HTML에서 PKM·리니지·온톨로지 뷰를 탐색하고 PNG·JSON을 내려�
 | [시작하기](./guides/getting-started.md) | 설치·클라이언트·브라우저·SearchApi 설정 |
 | [도구와 워크플로우](./guides/tools.md) | 도구 인자·사용 제한·근거 반환 방식·자료 수집 |
 | [Auto Ontology](./guides/auto-ontology.md) | 저장·코드 구조·그래프 검색·리니지·내보내기 |
-| [설정](./guides/configuration.md) | 환경변수·자원 사용 설정·OrcaRouter |
+| [설정](./guides/configuration.md) | 환경변수·자원 사용 설정·OrcaRouter·Nodecode |
 | [운영과 보안](./guides/operations.md) | CAPTCHA·캐시 정리·CLI·개인정보·선택형 Codex 출력 보호 훅 |
 | [벤치마크](./guides/benchmarks.md) | 측정값·조건·평가 범위 |
 

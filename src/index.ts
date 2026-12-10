@@ -836,6 +836,7 @@ const HealthOutput = {
   nativeBrowser: MetaShape.optional(),
   research: MetaShape.optional(),
   orcarouter: MetaShape.optional(),
+  nodecode: MetaShape.optional(),
   config: MetaShape.optional(),
   error: ErrorInfoShape.optional(),
 };

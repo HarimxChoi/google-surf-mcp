@@ -170,13 +170,13 @@
         },
         {
           "name": "SURF_LLM_PROVIDER",
-          "description": "LLM selector repair provider: anthropic or orcarouter. Defaults to anthropic.",
+          "description": "LLM selector repair provider: anthropic, orcarouter, or nodecode. Defaults to anthropic.",
           "isRequired": false,
           "format": "string"
         },
         {
           "name": "SURF_LLM_MODEL",
-          "description": "Optional model override. OrcaRouter defaults to orcarouter/auto.",
+          "description": "Optional model override. OrcaRouter defaults to orcarouter/auto; Nodecode defaults to nodecode-cyber-v1.",
           "isRequired": false,
           "format": "string"
         },
@@ -192,6 +192,19 @@
           "description": "OrcaRouter API key for optional LLM-assisted selector repair.",
           "isRequired": false,
           "isSecret": true,
+          "format": "string"
+        },
+        {
+          "name": "NODECODE_API_KEY",
+          "description": "Nodecode API key (sk-nc-...) for optional LLM-assisted selector repair.",
+          "isRequired": false,
+          "isSecret": true,
+          "format": "string"
+        },
+        {
+          "name": "NODECODE_BASE_URL",
+          "description": "Optional Nodecode OpenAI-compatible base URL override. Defaults to https://api.nodecode.ai/v1.",
+          "isRequired": false,
           "format": "string"
         }
       ]

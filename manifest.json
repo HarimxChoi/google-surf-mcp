@@ -76,7 +76,9 @@
         "ANTHROPIC_API_KEY": "${user_config.anthropic_api_key}",
         "ORCAROUTER_API_KEY": "${user_config.orcarouter_api_key}",
         "ORCA_AUTH_BASE_URL": "${user_config.orcarouter_auth_base_url}",
-        "ORCA_API_BASE_URL": "${user_config.orcarouter_api_base_url}"
+        "ORCA_API_BASE_URL": "${user_config.orcarouter_api_base_url}",
+        "NODECODE_API_KEY": "${user_config.nodecode_api_key}",
+        "NODECODE_BASE_URL": "${user_config.nodecode_base_url}"
       }
     }
   },
@@ -306,14 +308,14 @@
     "llm_provider": {
       "type": "string",
       "title": "LLM repair provider",
-      "description": "anthropic or orcarouter.",
+      "description": "anthropic, orcarouter, or nodecode.",
       "default": "anthropic",
       "required": false
     },
     "llm_model": {
       "type": "string",
       "title": "LLM repair model",
-      "description": "Optional model override. OrcaRouter defaults to orcarouter/auto.",
+      "description": "Optional model override. OrcaRouter defaults to orcarouter/auto; Nodecode defaults to nodecode-cyber-v1.",
       "required": false
     },
     "anthropic_api_key": {
@@ -340,6 +342,19 @@
       "type": "string",
       "title": "OrcaRouter API base URL",
       "description": "Override the inference origin. Defaults to https://api.orcarouter.ai. The /v1 relay path is appended automatically.",
+      "required": false
+    },
+    "nodecode_api_key": {
+      "type": "string",
+      "title": "Nodecode API key",
+      "description": "Nodecode API key (sk-nc-...) used only when LLM repair is enabled with the Nodecode provider.",
+      "sensitive": true,
+      "required": false
+    },
+    "nodecode_base_url": {
+      "type": "string",
+      "title": "Nodecode API base URL",
+      "description": "Override the Nodecode OpenAI-compatible base URL. Defaults to https://api.nodecode.ai/v1. Non-loopback origins must use HTTPS.",
       "required": false
     }
   },
