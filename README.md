@@ -100,8 +100,9 @@ Browser search is the default. [SearchApi](https://www.searchapi.io/?utm_source=
 ## Supported AI providers and gateways
 
 - [OrcaRouter](https://www.orcarouter.ai/ref/ref_7fd137d6c7b30793af2f) (free models available)
+- [Nodecode](https://nodecode.ai/zero-data-retention) (Cyber v1, OpenAI-compatible API, zero data retention)
 
-[Optional LLM-assisted repair and OrcaRouter setup](./guides/configuration.md#orcarouter)
+[Optional LLM-assisted repair and OrcaRouter setup](./guides/configuration.md#orcarouter) · [Nodecode setup](./guides/configuration.md#nodecode)
 
 ## Tools
 
@@ -148,7 +149,7 @@ The feature was renamed from Research to Auto Ontology; existing `SURF_RESEARCH*
 | [Getting started](./guides/getting-started.md) | Installation, clients, browser search, SearchApi setup |
 | [Tools and workflows](./guides/tools.md) | Tool parameters, limits, evidence responses, source collection |
 | [Auto Ontology](./guides/auto-ontology.md) | Storage, code structure, graph retrieval, lineage, exports |
-| [Configuration](./guides/configuration.md) | Environment variables, resource settings, OrcaRouter |
+| [Configuration](./guides/configuration.md) | Environment variables, resource settings, OrcaRouter, Nodecode |
 | [Operations and security](./guides/operations.md) | CAPTCHA, cache cleanup, CLI, privacy, optional Codex hooks |
 | [Benchmarks](./guides/benchmarks.md) | Measurements, conditions, and evaluation boundaries |
 

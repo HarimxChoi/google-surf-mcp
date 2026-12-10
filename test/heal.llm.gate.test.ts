@@ -17,6 +17,8 @@ describe('repairWithLLM opt-in gate', () => {
     delete process.env.ANTHROPIC_API_KEY;
     delete process.env.ORCAROUTER_API_KEY;
     delete process.env.ORCA_KEY;
+    delete process.env.NODECODE_API_KEY;
+    delete process.env.NODECODE_BASE_URL;
   });
 
   afterEach(() => {

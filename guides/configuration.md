@@ -66,12 +66,14 @@ Environment variables, embedded resource budgets, and optional OrcaRouter repair
 | `SURF_SELF_HEALING` | `true` | per-strategy outcome tracking + persisted reordering. Healing must win by 3 outcomes before reorder kicks in, so single-call flapping is impossible. Set `false` to pin the default strategy order. |
 | `SURF_SELF_HEALING_FILE` | `<profile>/.heal/strategy-order.json` | persistence path for healing state. Atomic tmp+rename writes; debounced 5s. |
 | `SURF_LLM_HEAL` | `false` | opt-in for LLM-assisted selector repair in the workflow-only `repairWithLLM` helper. Off by default, so no third-party LLM request fires. |
-| `SURF_LLM_PROVIDER` | `anthropic` | LLM repair provider: `anthropic` or `orcarouter`. |
-| `SURF_LLM_MODEL` | provider default | model for LLM-assisted repair. Defaults to `claude-sonnet-4-6` for Anthropic and to the first text-chat model in the live OrcaRouter catalog (falling back to `orcarouter/auto`) for OrcaRouter. |
+| `SURF_LLM_PROVIDER` | `anthropic` | LLM repair provider: `anthropic`, `orcarouter`, or `nodecode`. |
+| `SURF_LLM_MODEL` | provider default | model for LLM-assisted repair. Defaults to `claude-sonnet-4-6` for Anthropic, `nodecode-cyber-v1` for Nodecode, and the first text-chat model in the live OrcaRouter catalog (falling back to `orcarouter/auto`) for OrcaRouter. |
 | `ANTHROPIC_API_KEY` | unset | Anthropic key used only when LLM repair is enabled with the Anthropic provider. |
 | `ORCAROUTER_API_KEY` | unset | OrcaRouter key used only when LLM repair is enabled with the OrcaRouter provider. |
 | `ORCA_KEY` | unset | Alias for `ORCAROUTER_API_KEY`. |
 | `SURF_ORCAROUTER_CREDENTIAL_FILE` | `<profileRoot>/.orcarouter/credential.json` | Where the connect flow stores its key. Owner-only Windows ACL or POSIX mode 0600 is applied before writing; reused until revoked. |
+| `NODECODE_API_KEY` | unset | Nodecode API key (`sk-nc-...`) used only when LLM repair is enabled with the Nodecode provider. |
+| `NODECODE_BASE_URL` | `https://api.nodecode.ai/v1` | Optional OpenAI-compatible base URL override for Nodecode. Non-loopback origins must use HTTPS. |
 
 ### Embedded resource budget
 
@@ -117,3 +119,16 @@ Authentication and inference use different origins, and both are configurable fo
 | `ORCA_API_BASE_URL` | `https://api.orcarouter.ai` | Inference origin. An explicit value wins over `ORCA_BASE_URL`. |
 
 The auth API lives at `/api/v1/auth` on the auth origin and the relay lives at `/v1` on the inference origin; the two are never derived from one another. Non-loopback origins must be HTTPS. If the gateway rejects a stored key with `401`, the exact credential generation is marked for reauthentication rather than retried or silently deleted — rerun `orcarouter connect` or set a fresh `ORCAROUTER_API_KEY`. Revoke keys at <https://www.orcarouter.ai/console/authorized-apps>.
+
+### Nodecode
+
+[Nodecode](https://nodecode.ai/zero-data-retention) (operated by Foresight Labs in the Netherlands) provides an OpenAI-compatible inference API with memory-only zero data retention. Configure it as the optional LLM-assisted repair provider with an API key (`sk-nc-...`):
+
+```env
+SURF_LLM_HEAL=true
+SURF_LLM_PROVIDER=nodecode
+NODECODE_API_KEY=sk-nc-...
+SURF_LLM_MODEL=nodecode-cyber-v1
+```
+
+`SURF_LLM_MODEL` is optional and defaults to `nodecode-cyber-v1`. Requests target `https://api.nodecode.ai/v1/chat/completions` by default; set `NODECODE_BASE_URL` to override the base URL (non-loopback origins must use HTTPS). If the endpoint rejects a key with `401`, the error is reported immediately with the API key redacted. See the [Cyber v1 documentation](https://nodecode.ai/docs/cyber) for endpoint and model details.

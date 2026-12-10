@@ -4,6 +4,12 @@ import type { SearchResult } from './types.js';
 import { loadConfig, type Config, type SearchProviderMode } from './config.js';
 import { redactKey, resolveCredential } from './orcarouter/credentials.js';
 import { resolveEndpoints } from './orcarouter/endpoints.js';
+import {
+  DEFAULT_NODECODE_API_ORIGIN,
+  DEFAULT_NODECODE_MODEL,
+  redactNodecodeKey,
+  resolveNodecodeEndpoints,
+} from './nodecode/endpoints.js';
 import { UnifiedCache, getCache } from './cache.js';
 import { RateLimiter, RateLimitedError } from './limiter.js';
 import { HumanlikeBehavior, generateBehaviorParams } from './humanlike.js';
@@ -1368,7 +1374,30 @@ export async function healthTool(deps: Deps): Promise<CallToolResult> {
       noSandbox: deps.config.noSandbox,
     },
     orcarouter: await orcaRouterHealth(),
+    nodecode: nodecodeHealth(),
   });
+}
+
+/**
+ * Nodecode status for `health`. Reports configuration and endpoint status
+ * without ever echoing the API key.
+ */
+function nodecodeHealth() {
+  const apiKey = process.env.NODECODE_API_KEY?.trim() || null;
+  let apiOrigin = DEFAULT_NODECODE_API_ORIGIN;
+  let baseUrlError: string | null = null;
+  try {
+    apiOrigin = resolveNodecodeEndpoints().apiOrigin;
+  } catch (error) {
+    baseUrlError = error instanceof Error ? error.message : String(error);
+  }
+  return {
+    configured: apiKey !== null,
+    key: apiKey ? redactNodecodeKey(apiKey) : null,
+    apiOrigin,
+    defaultModel: DEFAULT_NODECODE_MODEL,
+    ...(baseUrlError ? { error: baseUrlError } : {}),
+  };
 }
 
 /**

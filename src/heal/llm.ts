@@ -8,6 +8,7 @@ import {
 } from '../orcarouter/credentials.js';
 import { resolveEndpoints } from '../orcarouter/endpoints.js';
 import { defaultChatModel, discoverModels } from '../orcarouter/models.js';
+import { DEFAULT_NODECODE_MODEL, resolveNodecodeEndpoints } from '../nodecode/endpoints.js';
 
 const SYSTEM_PROMPT = `You are a CSS-selector repair agent for a Google SERP parser.
 Given (a) compressed HTML of a SERP page (b) the current broken selectors and
@@ -53,11 +54,11 @@ export interface LLMRepairOutput {
   expected_min_blocks: number;
 }
 
-type LLMProvider = 'anthropic' | 'orcarouter';
+type LLMProvider = 'anthropic' | 'orcarouter' | 'nodecode';
 
 function selectedProvider(): LLMProvider {
   const value = process.env.SURF_LLM_PROVIDER?.trim().toLowerCase() || 'anthropic';
-  if (value === 'anthropic' || value === 'orcarouter') return value;
+  if (value === 'anthropic' || value === 'orcarouter' || value === 'nodecode') return value;
   throw new Error(`unsupported SURF_LLM_PROVIDER: ${value}`);
 }
 
@@ -218,11 +219,78 @@ export async function defaultOrcaModel(
   return defaultChatModel(catalog);
 }
 
+async function repairWithNodecode(
+  input: LLMRepairInput,
+  apiKey: string,
+  model: string,
+): Promise<LLMRepairOutput> {
+  const response = await fetch(resolveNodecodeEndpoints().chatCompletionsUrl, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${apiKey}`,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({
+      model,
+      // Reasoning models (such as nodecode-cyber-v1) consume completion budget
+      // before emitting the forced tool call, so keep headroom above 1024.
+      max_tokens: 4096,
+      messages: [
+        { role: 'system', content: SYSTEM_PROMPT },
+        {
+          role: 'user',
+          content: JSON.stringify({
+            broken: input.brokenSelectors,
+            candidates: input.candidates,
+            html: input.compressedHtml,
+          }),
+        },
+      ],
+      tools: [{
+        type: 'function',
+        function: {
+          name: REPAIR_TOOL.name,
+          description: REPAIR_TOOL.description,
+          parameters: REPAIR_TOOL.input_schema,
+        },
+      }],
+      tool_choice: { type: 'function', function: { name: REPAIR_TOOL.name } },
+    }),
+    signal: AbortSignal.timeout(60_000),
+  });
+  if (!response.ok) {
+    const body = redactSecrets(await response.text(), [apiKey]).slice(0, 2_000);
+    if (response.status === 401) {
+      throw new Error(`Nodecode credential was rejected (401): ${body}`);
+    }
+    throw new Error(`Nodecode request failed (${response.status}): ${body}`);
+  }
+  const payload = await response.json() as {
+    choices?: Array<{
+      message?: {
+        tool_calls?: Array<{ function?: { name?: string; arguments?: string | Record<string, unknown> } }>;
+      };
+    }>;
+  };
+  const call = payload.choices?.[0]?.message?.tool_calls?.find(
+    (candidate) => candidate.function?.name === REPAIR_TOOL.name,
+  );
+  const args = call?.function?.arguments;
+  if (!args) throw new Error('expected Nodecode tool call response');
+  return parseRepairOutput(typeof args === 'string' ? JSON.parse(args) : args);
+}
+
 export async function repairWithLLM(input: LLMRepairInput): Promise<LLMRepairOutput> {
   if (process.env.SURF_LLM_HEAL !== 'true') {
     return mockRepair(input, 'SURF_LLM_HEAL not enabled');
   }
   const provider = selectedProvider();
+  if (provider === 'nodecode') {
+    const apiKey = process.env.NODECODE_API_KEY?.trim();
+    if (!apiKey) return mockRepair(input, 'no API key');
+    const model = process.env.SURF_LLM_MODEL?.trim() || DEFAULT_NODECODE_MODEL;
+    return await repairWithNodecode(input, apiKey, model);
+  }
   if (provider === 'orcarouter') {
     // One credential seam: the pasted key and the PKCE-issued key are two
     // adapters on it and are indistinguishable from here down.
