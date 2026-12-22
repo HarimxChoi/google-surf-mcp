@@ -5599,7 +5599,7 @@ export class ResearchService {
 
   // All wordings of a question in one project before the next, because the indexes of several large projects do not fit in memory together.
   // The result has one list per wording and kind of content, best score first; a list per project would give every project the same weight.
-  private async searchProjectsWords(projectIds: string[], texts: string[], limit: number, filters: ResearchSearchFilters | undefined, signal: AbortSignal, withGraph: boolean): Promise<LocalSearchHit[][]> {
+  private async searchProjectsWords(projectIds: string[], texts: string[], limit: number, filters: ResearchSearchFilters | undefined, signal: AbortSignal | undefined, withGraph: boolean): Promise<LocalSearchHit[][]> {
     const found = await mapConcurrent(projectIds, 2, async projectId => {
       const lists: LocalSearchHit[][] = [];
       for (const text of texts) lists.push(...await this.searchAnyWords([projectId], text, limit, undefined, filters, signal, true, withGraph));
@@ -5807,11 +5807,19 @@ export class ResearchService {
       ['source-bm25-ranks', cleanedQuery, cappedLimit],
       () => this.store.searchSourceRanks(cleanedQuery, cappedLimit), signal,
     );
+    // A live web search asks here without naming lanes. Its stored knowledge comes from the same word indexes as project_memory_search,
+    // without building the combined graph of all projects first.
+    const webSearch = this.fast && includeGraph && !filters?.retrieval_lanes && !filters?.assertion_context;
+    if (webSearch && (await Promise.all(projectIds.map(id => this.functionTextsReady(id)))).includes(false)) degradedLanes.add('bm25');
+    const [documents = [], , nodes = [], functions = []] = !webSearch ? [] : await runRetrievalLane('bm25', degradedLanes,
+      () => this.searchProjectsWords(projectIds, [cleanedQuery], cappedLimit, filters, signal, true));
+    const linked = !nodes.length || projectIds.length < 2 ? [] : await runRetrievalLane('graph', degradedLanes,
+      () => this.linkedHits(projectIds, nodes, cappedLimit, filters, signal));
     const [exactGroups, bm25Groups, vectorGroups] = await Promise.all([
       lanes.has('exact') ? collect('exact', (project) => this.store.searchProjectExact(
         project.project_id, normalizeEntityName(cleanedQuery), cappedLimit, scopes.get(project.project_id),
       )) : Promise.resolve([]),
-      lanes.has('bm25') ? collect('bm25', (project) => this.store.searchProjectBm25(
+      webSearch ? Promise.resolve([documents, functions]) : lanes.has('bm25') ? collect('bm25', (project) => this.store.searchProjectBm25(
         project.project_id, cleanedQuery, cappedLimit, projects.length > 1 && !hasScope(filters) ? sharedSourceRanks : undefined,
         scopes.get(project.project_id),
       )) : Promise.resolve([]),
@@ -5828,7 +5836,7 @@ export class ResearchService {
       bm25Groups[index] ?? [],
       vectorGroups[index] ?? [],
     ], cappedLimit));
-    const graphGroups = !includeGraph || !lanes.has('graph') ? [] : projects.length > 1
+    const graphGroups = webSearch ? [nodes, linked] : !includeGraph || !lanes.has('graph') ? [] : projects.length > 1
       ? [await runRetrievalLane(
         'graph',
         degradedLanes,

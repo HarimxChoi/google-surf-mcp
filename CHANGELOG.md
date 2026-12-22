@@ -9,6 +9,7 @@
 - `job requeue`, and job and build state in `doctor`.
 
 ### Fixed
+- `search` and `search_parallel` with several projects no longer build the combined graph of all of them, and find code from plain questions.
 - `rebuild` and `sync` with `wait_for_completion=true` return when the files can be searched. A search before that reports the missing code in `degraded_lanes`.
 - Read each long text once in the tokenizer; the time grew with the square of the length before.
 - Finish background jobs across restarts and memory drains: publish indexes in small transactions, keep progress, limit repeated interrupted runs, and index records before long code jobs.

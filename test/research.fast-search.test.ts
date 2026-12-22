@@ -46,6 +46,24 @@ describe('fast search', () => {
     expect(found.results[0].title).toContain('probe.ts');
   });
 
+  it('gives a web search the stored knowledge of several projects without building their combined graph', async () => {
+    const source = join(root, 'repo'); mkdirSync(source);
+    writeFileSync(join(source, 'merge.ts'), 'export function mergeIntervals(rows: number[][]): number[][] {\n  return rows.sort((a, b) => a[0] - b[0]);\n}\n');
+    await service.createProject('Q', 'q');
+    await service.indexProject({ project_id: 'q', roots: [{ label: 'repo', path: source }] });
+    await service.writeCatalogRecord(record('retry-decision', 'We cap the retries of the import at five.'));
+    await service.recordAssertion({ project_id: 'q', subject: 'importer', predicate: 'retry_limit', value: 'seven retries', source: 'explicit' });
+    await service.waitForIdle();
+    const combined = vi.spyOn(service, 'exportGraphProjection');
+    const code = await service.searchFamilies('p', 'where are the intervals merged', 5, ['q']);
+    expect(code.bm25[0]).toMatchObject({ project_ids: ['q'], source_family: 'code' });
+    const found = await service.searchFamilies('p', 'how many retries', 5, ['q']);
+    expect(found.bm25.map(row => row.title)).toContain('retry-decision');
+    expect(found.graph.flatMap(row => row.project_ids)).toContain('q');
+    expect(found.degraded_lanes).toEqual([]);
+    expect(combined).not.toHaveBeenCalled();
+  });
+
   it('follows writes, replaced texts and corrected facts without a new index', async () => {
     await service.writeCatalogRecord(record('first', 'The first note is about walruses.'));
     await service.waitForIdle();
