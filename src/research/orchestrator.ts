@@ -190,6 +190,8 @@ export async function runSearchWithResearch(
     : Promise.resolve(undefined);
   let live = await runLive(args.limit);
   const local = await localPromise;
+  // An unfinished code index or a timed-out lane: stored results are there, but not all of them.
+  if (local?.degraded_lanes.length) warnings.add('local_retrieval_partial');
   const context = await contextPromise;
   let rounds = 1;
   if (!live.isError && !degradedSources(live.structuredContent?.meta as Record<string, unknown> | undefined)
@@ -293,6 +295,7 @@ export async function runParallelWithResearch(
     : Promise.resolve(new Map<string, LocalSearchFamilies>());
   let live = await runLive(args.limit);
   const local = await localPromise;
+  if ([...local.values()].some((families) => families.degraded_lanes.length)) warnings.add('local_retrieval_partial');
   const context = await contextPromise;
   const liveGroups = Array.isArray(live.structuredContent?.results)
     ? live.structuredContent.results as Array<Record<string, unknown>>

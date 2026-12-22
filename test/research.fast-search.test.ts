@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ResearchService } from '../src/research/service.js';
 import { projectMemoryTool } from '../src/research/tools.js';
+import { runParallelWithResearch, runSearchWithResearch } from '../src/research/orchestrator.js';
+import { formatToolResponse } from '../src/response.js';
 import { SearchCache } from '../src/research/searchCache.js';
 import { WordIndex } from '../src/research/anyWords.js';
 
@@ -39,6 +41,10 @@ describe('fast search', () => {
     writeFileSync(join(source, 'probe.ts'), 'export const probe_index_token = 1;');
     await service.indexProject({ project_id: 'p', roots: [{ label: 'repo', path: source }] });
     expect((await service.searchBatch('p', 'probe_index_token', [], 5)).degraded_lanes).toContain('bm25');
+    const args = { project_id: 'p', limit: 5, retrieval_mode: 'hybrid' as const }, page = { title: 'Page', url: 'https://example.com/page', description: 'text' };
+    const single = await runSearchWithResearch({ ...args, query: 'probe' }, service, async () => formatToolResponse({ results: [page] }));
+    const several = await runParallelWithResearch({ ...args, queries: ['probe'] }, service, async () => formatToolResponse({ results: [{ query: 'probe', results: [page] }] }));
+    for (const answer of [single, several]) expect(answer.structuredContent?.meta).toMatchObject({ research_degraded: expect.arrayContaining(['local_retrieval_partial']) });
     const reply = await projectMemoryTool({ action: 'rebuild', project_id: 'p', roots: [{ label: 'repo', path: source }], wait_for_completion: true } as never, service);
     expect(reply.structuredContent?.memory).toContain('Status: ready');
     const found = await service.searchBatch('p', 'probe_index_token', [], 5);
