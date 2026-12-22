@@ -2,7 +2,20 @@
 
 ## Unreleased
 
+### Added
+- `SURF_RESEARCH_FAST_SEARCH` (on by default): search one or several projects from indexes in memory with a copy on disk, find code by the words of its functions, files and settings, and compare all document vectors exactly.
+- Local search over several projects ranks matches of the same kind together by score, and adds what the other projects know about the same paper, address or named entity.
+- `memory compact` cleans and rebuilds the local database in one run without touching the old copy: it drops unused rows, merges repeated facts, deletes failed and outdated jobs, indexes everything that is not indexed yet and builds graphs and search files again.
+- `job requeue`, and job and build state in `doctor`.
+
 ### Fixed
+- `rebuild` and `sync` with `wait_for_completion=true` return when the files can be searched. A search before that reports the missing code in `degraded_lanes`.
+- Read each long text once in the tokenizer; the time grew with the square of the length before.
+- Finish background jobs across restarts and memory drains: publish indexes in small transactions, keep progress, limit repeated interrupted runs, and index records before long code jobs.
+- Avoid lookups that silently lost rows (an indexed condition with further conditions and a limit): duplicate metadata facts, source checks, old code rows and filtered vector search were affected.
+- Index a document again when its text goes back to an earlier version; the index job stopped with an error before.
+- Read source bodies by record id in pages, so that large projects no longer reach the query time limit.
+- Keep one forgotten project with unfinished jobs from stopping the recovery of all others.
 - Replace oversized Codex tool output without rejecting nested code-mode promises; retain redaction, output budgets and original command exit codes.
 - Allow event-driven process waits and literal source searches in the shell guard while retaining executable polling-loop detection.
 - Serialize only graph publication across project scopes and reconcile projection status transactionally without rewriting unchanged active rows.

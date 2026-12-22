@@ -56,8 +56,8 @@ Surf가 맞힌 문항 중 두 개는 검색 결과에 공개 풀이가 나왔으
 | 브라우저 검색 | 시스템 Chrome, Playwright, 공유 브라우저 브로커와 탭 재사용 |
 | 원문 읽기 | HTTP, 분리된 헤드리스 BrowserContext, Mozilla Readability, Turndown |
 | 문서·OCR | LiteParse CPU OCR, Office용 선택적 Xberg, OfficeParser 대체 경로, hwp-convert, pdf-lib, Sharp |
-| 로컬 저장소 | SurrealDB와 내장 RocksDB, catalog·본문 저장, 재생성 가능한 색인 |
-| 검색·정렬 | 정확 일치, BM25, Multilingual E5-small q8/ONNX, HNSW, 그래프 검색, RRF, E5 재랭크 벡터 재사용 |
+| 로컬 저장소 | 기록과 본문은 SurrealDB와 내장 RocksDB에 저장, 검색 색인은 메모리에 올리고 사본을 디스크에 보관 |
+| 검색·정렬 | 정확 일치, 문서·기록·함수 BM25, Multilingual E5-small q8/ONNX 문서 벡터 전체 비교, 그래프 검색, RRF. HNSW와 E5 재랭크는 선택형 DB 검색에서 사용 |
 | 코드 색인 | Python·TypeScript·C++ 구조를 읽는 Tree-sitter |
 | 그래프 분석 | Graphology, PageRank, Louvain 커뮤니티, 출처·데이터 리니지 표현 |
 | 네트워크 제어 | Undici, DNS·IP 고정 읽기, SSRF 검사, 미승인 요청을 차단하는 원문 리더 프록시 |
@@ -112,7 +112,7 @@ Auto Ontology가 켜져 있으면 도구 7개를 사용할 수 있습니다.
 | `search` / `search_parallel` | **새 웹 자료**를 찾고, 같은 호출에서 `extract_mode`로 본문을 읽습니다. |
 | `scholar_search` | Google Scholar에서 논문 메타데이터를 검색합니다. |
 | `extract` | **이미 알고 있는 URL**에서 웹페이지·PDF·저장소 내용을 읽습니다. |
-| `project_memory_search` | 저장된 프로젝트 지식을 **로컬에서만** 검색합니다. 라이브 웹 검색은 하지 않습니다. |
+| `project_memory_search` | 저장된 프로젝트 지식을 **로컬에서만** 검색합니다. 라이브 웹 검색은 하지 않습니다. 한 번 호출할 때 같은 질문을 여러 표현으로 보낼 수 있습니다. |
 | `project_memory` | 프로젝트 관리, 연구 기록 저장, 사용자가 허용한 로컬 폴더 색인, 그래프 내보내기를 수행합니다. |
 | `health` | 검색 및 로컬 서비스의 상태를 확인합니다. |
 
@@ -126,9 +126,18 @@ Auto Ontology가 켜져 있으면 도구 7개를 사용할 수 있습니다.
 
 검색·추출 결과는 자동 저장됩니다. 계획·실험·실패·결정은 에이전트가 `project_memory`로 기록하면 연결됩니다.
 
-선택한 프로젝트에 쌓인 자료를 정확 일치·키워드·의미·그래프 검색으로 찾고, RRF와 공통 리랭커로 결과 순위를 정합니다.
+프로젝트 하나 또는 여러 개에 쌓인 자료를 검색합니다. 정확한 이름, 단어, 의미, 지식그래프를 각각 검색한 뒤 RRF로 순위를 합칩니다. 코드는 함수와 파일에 나오는 단어로 찾으므로, 저장소를 색인할 때 코드 임베딩을 기다리지 않습니다.
 
 프로젝트는 기본적으로 분리됩니다. 선택한 프로젝트끼리 일치하는 DOI·저장소 URL이나 명시적으로 등록한 별칭으로 지식을 연결하며, 원본 기록을 합치거나 이동하지 않습니다.
+
+로컬 DB가 커지면 MCP 클라이언트를 종료하고 아래 명령을 실행하세요. 쓰지 않는 데이터와 옛 색인, 실패한 작업을 지우고, 중복된 사실을 합친 뒤 검색 색인을 다시 만듭니다. 원래 DB를 따로 남겨 두므로 되돌릴 수 있습니다. DB 크기만큼 디스크 여유 공간이 필요하고, 큰 DB는 한 시간쯤 걸릴 수 있습니다.
+
+```bash
+npx google-surf-mcp daemon drain
+npx google-surf-mcp memory compact
+```
+
+[정리 과정과 되돌리는 방법](./guides/operations.md#compact-the-store)
 
 프로젝트 하나의 독립 실행형 그래프 탐색기를 만들 수 있습니다.
 
@@ -149,7 +158,7 @@ HTML에서 PKM·리니지·온톨로지 뷰를 탐색하고 PNG·JSON을 내려�
 | [도구와 워크플로우](./guides/tools.md) | 도구 인자·사용 제한·근거 반환 방식·자료 수집 |
 | [Auto Ontology](./guides/auto-ontology.md) | 저장·코드 구조·그래프 검색·리니지·내보내기 |
 | [설정](./guides/configuration.md) | 환경변수·자원 사용 설정·OrcaRouter |
-| [운영과 보안](./guides/operations.md) | CAPTCHA·캐시 정리·CLI·개인정보·선택형 Codex 출력 보호 훅 |
+| [운영과 보안](./guides/operations.md) | CAPTCHA·캐시 정리·DB 정리·백그라운드 작업·CLI·개인정보·선택형 Codex 출력 보호 훅 |
 | [벤치마크](./guides/benchmarks.md) | 측정값·조건·평가 범위 |
 
 [기여 방법](./CONTRIBUTING.md) · [변경 이력](./CHANGELOG.md) · [MIT License](./LICENSE)

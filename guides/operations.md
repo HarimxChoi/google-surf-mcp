@@ -59,6 +59,39 @@ npx google-surf-mcp daemon drain --json
 
 Diagnostics also report whether the embedding model is loaded, its cached-vector count, active inference and completed batches, plus configured embedded-storage cache budgets. `npm run research:memory-soak -- 100` records cold, database-open, indexed, query and reopened stages, including the final query. Set `SURF_SOAK_VECTOR_MODEL=Xenova/multilingual-e5-small` to include the real pinned model and `SURF_SOAK_UNIQUE_QUERIES=true` to exercise new query inference rather than identical-query cache hits. The default run isolates storage and broker overhead with vectors disabled. RSS is measured, not attributed exactly to individual native allocators.
 
+### Background jobs
+
+`doctor` shows `jobs` (queued, running, failed, waiting for a retry, and the age of the oldest) and `build` (whether the installed build is older than its source, and whether a running process is older than the build). New records and captured pages are indexed before long code jobs, and between the batches of a running one. A job that is interrupted continues at the next start; after five interrupted runs it stops and waits for you.
+
+```powershell
+npx google-surf-mcp job requeue --status cancelled
+npx google-surf-mcp job requeue --status cancelled --apply
+```
+
+The first command only lists what would be queued again. `--status failed` and `--project <id>` narrow it.
+
+### Compact the store
+
+`memory compact` cleans, indexes and shrinks the local database in one run; nothing else has to be run before or after it. It opens the store itself, so stop MCP clients and drain the broker first; it refuses a store that is in use.
+
+```powershell
+npx google-surf-mcp daemon drain --json
+npx google-surf-mcp memory compact --json
+```
+
+In one run it:
+
+1. copies the rows in use into a new store, without old code snapshots and old graphs. With fast search it also leaves out the large database indexes (full text, graph text and HNSW), the vectors of code and the embedding cache, because fast search uses none of them;
+2. reconnects documents that lost their current version;
+3. merges facts and evidence that were recorded more than once with the same content (the earliest stays; the removed rows are kept in `archive/merged-facts-*.jsonl.gz`);
+4. moves vectors with an old label to the current one after a sample is encoded again;
+5. indexes every record, page and code file that is not indexed yet, whatever stopped its job, finishes the waiting jobs and deletes failed, cancelled and outdated ones;
+6. builds the graph of every project again and the search files of fast search.
+
+A project that fails in step 5 or 6 is listed under `failures` in the report; its data is kept and its jobs continue at the next start. Without fast search the database indexes are built again too, and the vectors of new code are left to the background jobs, because they can take hours.
+
+The new store is built next to the old one and swapped in at the very end, so a run that stops halfway leaves the old store as it was. The drive needs as much free space as the store. The old store and its graphs stay in `before-compact-<time>` inside the data directory: to undo the run, stop the clients and move `surreal` and `graphs` from there back into the data directory; delete the folder once you no longer need it. Tables that are not indexes must hold the same rows as before, apart from the merged facts; otherwise the run fails before the swap.
+
 ## Troubleshooting
 
 - Native search keeps the current session open and shows Chrome when a CAPTCHA appears. Solve it in that window and retry; the next call verifies the page, restores the hidden window guard, and continues with the same session. SearchApi fallback remains available through `SURF_SEARCH_PROVIDER=fallback` and `SURF_SCHOLAR_PROVIDER=fallback`.

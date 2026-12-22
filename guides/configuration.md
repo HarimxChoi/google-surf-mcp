@@ -27,6 +27,7 @@ Environment variables, embedded resource budgets, and optional OrcaRouter repair
 | `SURF_RESEARCH_VECTOR_THREADS` | `4` | ONNX intra-op thread count, clamped to 1-16 |
 | `SURF_RESEARCH_VECTOR_BATCH_SIZE` | `8` | inference microbatch size, clamped to 1-32; generated embeddings are checkpointed after each batch |
 | `SURF_RESEARCH_VECTOR_BACKEND` | `hnsw` | vector representation: `hnsw`, content-deduplicated `compact`, or bounded `exhaustive` |
+| `SURF_RESEARCH_FAST_SEARCH` | `true` | local search uses indexes in memory: words of documents, records and functions, and an exact comparison of all document vectors. Code is found by its words and gets no vectors, which removes most of the indexing time. Copies of the indexes are kept in `search-cache/` inside the data directory and can be deleted at any time. Remote databases keep the database search. `false` returns to the database search: after `memory compact` its indexes are built again in the background, and the vectors of code with the next index run of each project. |
 | `SURF_RESEARCH_REPO_AUTO` | `true` | automatically sparse-index at most one small, relevant GitHub repository per search call |
 | `SURF_RESEARCH_REPO_AUTO_MAX_MB` | `20` | maximum searchable source-text size for automatic GitHub indexing; assets are excluded |
 | `SURF_RESEARCH_REPO_AUTO_MAX_FILES` | `2000` | maximum searchable source file count for automatic GitHub indexing |
@@ -34,7 +35,8 @@ Environment variables, embedded resource budgets, and optional OrcaRouter repair
 | `SURF_RESEARCH_READ_CONCURRENCY` | `4` | maximum concurrent broker reads; identical in-flight reads share one operation |
 | `SURF_RESEARCH_QUERY_TIMEOUT_MS` | `120000` | timeout per embedded SurrealDB query, clamped to 1-600 seconds; a timed-out retrieval lane is reported as partial while other lanes still return |
 | `SURF_RESEARCH_GRAPH_CACHE_MAX_MB` | `64` | byte budget for in-process graph projections and analysis artifacts |
-| `SURF_RESEARCH_WORKER_SOFT_MEMORY_MB` | `2048` | RSS threshold that requests an immediate idle drain after active work completes |
+| `SURF_RESEARCH_OPEN_TIMEOUT_MS` | `60000` | time limit for opening the embedded database; a large store on a slow drive needs more |
+| `SURF_RESEARCH_WORKER_SOFT_MEMORY_MB` | an eighth of the memory, 2048 to 4096 | RSS threshold that requests an immediate idle drain after active work completes |
 | `SURF_RERANK_TRIGGER_CHARS` | `1500` | shell-output interception threshold (inclusive); sensitive output is sanitized even below this threshold |
 | `SURF_RERANK_MAX_CHARS` | adaptive: 1500–3000 | optional explicit shell-summary limit, including values above 3000; default is `min(3000, ceil(1500 + 750*log2(max(1,n))))` for distinct query-matching records/blocks, not repeated output volume |
 | `GITHUB_TOKEN` | unset | optional GitHub token that raises API limits for repository inspection |

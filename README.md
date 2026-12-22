@@ -56,8 +56,8 @@ Both systems built ontologies from 48 revision-pinned model-card and configurati
 | Browser search | System Chrome, Playwright, shared browser broker and reusable tabs |
 | Source reading | HTTP, isolated headless BrowserContext, Mozilla Readability, Turndown |
 | Documents and OCR | LiteParse CPU OCR; optional Xberg for Office; OfficeParser fallback; hwp-convert; pdf-lib; Sharp |
-| Local storage | SurrealDB with embedded RocksDB, durable catalog and payloads, rebuildable indexes |
-| Retrieval and ranking | Exact match, BM25, Multilingual E5-small q8/ONNX, HNSW, graph retrieval, RRF, cached E5 reranking |
+| Local storage | SurrealDB with embedded RocksDB for records and source text; search indexes in memory with a copy on disk |
+| Retrieval and ranking | Exact match, BM25 over documents, records and functions, exact comparison of Multilingual E5-small q8/ONNX document vectors, graph retrieval, RRF; HNSW and E5 reranking in the optional database search |
 | Code indexing | Tree-sitter for Python, TypeScript, and C++ structure |
 | Graph analysis | Graphology, PageRank, Louvain communities, provenance and lineage projections |
 | Network controls | Undici, DNS/IP-pinned reads, SSRF checks, deny-by-default source-reader proxy |
@@ -112,7 +112,7 @@ Seven tools are available with Auto Ontology enabled:
 | `search` / `search_parallel` | Discover **new web sources** and read them in the same call with `extract_mode`. |
 | `scholar_search` | Find paper-specific Google Scholar metadata. |
 | `extract` | Read a web page, PDF, or repository from an **already-known URL**. |
-| `project_memory_search` | **Local-only** search of indexed project knowledge; no live web search. |
+| `project_memory_search` | **Local-only** search of indexed project knowledge; no live web search. One call takes several wordings of a question. |
 | `project_memory` | Manage projects, save research records, index user-approved local folders, and export graphs. |
 | `health` | Inspect search and local runtime status. |
 
@@ -126,9 +126,18 @@ Providing `project_id` to web search does not make it local-only. Use `project_m
 
 Search and extraction results are saved automatically. Plans, experiments, failures, and decisions are linked when your agent records them through `project_memory`.
 
-Search stored knowledge across selected projects with exact-match, keyword, semantic, and graph retrieval, RRF fusion, and a shared reranker.
+Search stored knowledge in one project or several. Exact names, words, meaning, and the knowledge graph are searched separately, and RRF merges the results into one ranking. Code is found by the words of its functions and files, so indexing a repository does not wait for code embeddings.
 
 Projects stay separate by default. Selected projects can link knowledge using matching DOIs, repository URLs, or explicitly registered aliases; original records are not merged or moved.
+
+When the local database has grown large, stop your MCP clients and run one command. It removes unused rows, old indexes, and failed jobs, merges repeated facts, and builds the search indexes again. The old copy is kept so you can undo it. It needs as much free disk space as the database, and a large database can take an hour.
+
+```bash
+npx google-surf-mcp daemon drain
+npx google-surf-mcp memory compact
+```
+
+[What compact does and how to undo it](./guides/operations.md#compact-the-store)
 
 Create a standalone graph explorer for one project:
 
@@ -149,7 +158,7 @@ The feature was renamed from Research to Auto Ontology; existing `SURF_RESEARCH*
 | [Tools and workflows](./guides/tools.md) | Tool parameters, limits, evidence responses, source collection |
 | [Auto Ontology](./guides/auto-ontology.md) | Storage, code structure, graph retrieval, lineage, exports |
 | [Configuration](./guides/configuration.md) | Environment variables, resource settings, OrcaRouter |
-| [Operations and security](./guides/operations.md) | CAPTCHA, cache cleanup, CLI, privacy, optional Codex hooks |
+| [Operations and security](./guides/operations.md) | CAPTCHA, cache cleanup, database compaction, background jobs, CLI, privacy, optional Codex hooks |
 | [Benchmarks](./guides/benchmarks.md) | Measurements, conditions, and evaluation boundaries |
 
 [Contributing](./CONTRIBUTING.md) · [Changelog](./CHANGELOG.md) · [MIT License](./LICENSE)

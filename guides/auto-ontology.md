@@ -16,14 +16,14 @@ As you search, papers, code, web sources, session intent, plans, experiments, an
 
 Projects remain isolated by default. Only verifiable links such as matching DOIs, repository URLs, or explicit aliases are added, so knowledge from one project can be reused in another without merging the original records.
 
-Retrieval runs exact search, BM25, vector search, code and graph search, and live web independently, then combines them with RRF and one shared reranker.
+Retrieval runs exact search, word search (BM25), vector search, graph search and live web independently, then combines them with RRF. Results that include live web pass through a shared reranker.
 
 ```text
 Live web + Papers + Codebases + Project memory
                         ↓
-Exact + BM25 + Vector + Code graph + Graph PPR
+    Exact + BM25 + Document vectors + Graph
                         ↓
-              RRF + Shared reranker
+         RRF (+ reranker with live web)
                         ↓
         Results with evidence and provenance
 ```
@@ -41,8 +41,8 @@ Browser search needs no API key. SearchApi can be configured as an optional prim
 - **Web, paper, and codebase search:** Google web search is the default, while Scholar is used for paper-specific metadata. SearchApi can act as an optional primary provider or fallback.
 - **Web and academic document extraction:** HTML and PDF extraction returns available titles, authors, DOIs, publication metadata, and body text. `search` and `search_parallel` can include abstracts or full bodies.
 - **Automatic project memory:** Search results, extracted bodies, and code repositories are stored in the current project. Unread results remain metadata; extracted content becomes active RAG evidence.
-- **Structured codebase search:** Tree-sitter links files, symbols, imports, and calls from local projects and relevant GitHub repositories. Exact, BM25, vector, and graph search retrieve the code.
-- **Graph hybrid retrieval:** Fresh web results, papers, stored content, codebases, and the project graph are searched independently. Exact, BM25, vector, and PPR candidates are combined through RRF and one shared reranker.
+- **Structured codebase search:** Tree-sitter links files, symbols, imports, and calls from local projects and relevant GitHub repositories. Code is found by exact names and by the words of its functions, settings and notes.
+- **Graph hybrid retrieval:** Fresh web results, papers, stored content, codebases, and the project graph are searched independently and combined through RRF.
 - **Ontology and data lineage:** Web sources, papers, code, plans, experiments, and decisions become typed entities and relations. Evidence paths run from source through documents, chunks, symbols, evidence, and assertions.
 - **Cross-project knowledge reuse:** Projects remain isolated but selected projects can be searched together. Only verifiable links connect matching entities.
 - **Durable research history:** Session intent, plans, experiments, failures, and decisions supplied by the MCP host are stored as revisions and linked to their supporting evidence.
@@ -63,7 +63,7 @@ flowchart TB
 
     subgraph KNOWLEDGE_BASE["3. SurrealDB knowledge base"]
         direction LR
-        CONTENT["Content and code index<br/>exact • BM25 • HNSW vector<br/>documents • chunks • symbols"]
+        CONTENT["Content and code index<br/>exact • BM25 • document vectors<br/>documents • chunks • symbols"]
         PROV["Data lineage and provenance<br/>source → evidence → assertion<br/>valid time • recorded time • correction"]
         ONTOLOGY["Versioned ontology<br/>core/project term revisions<br/>entity type • relation • alias • merge/split"]
         MEMORY["Project memory<br/>session intent • plan revisions<br/>experiments • decisions"]
@@ -75,7 +75,7 @@ flowchart TB
         SIDECAR["Typed graph sidecar<br/>PageRank • Louvain • query-time PPR"]
     end
 
-    FUSION["5. Hybrid retrieval<br/>live • exact • BM25 • vector • graph<br/>deterministic RRF • shared reranker • fresh-web floor"]
+    FUSION["5. Hybrid retrieval<br/>live • exact • BM25 • vector • graph<br/>deterministic RRF • fresh-web floor"]
     RESULTS["Results + provenance<br/>short storage receipt"]
 
     LIVE --> INGEST
@@ -144,9 +144,17 @@ This preserves the evidence behind claims and decisions while retaining correcte
 
 ## Graph retrieval
 
-Graphology builds a typed graph projection from SurrealDB and computes PageRank, connected components, and Louvain communities. At retrieval time, related nodes seed PPR-based multi-hop search. Live web, exact, BM25, vector, and graph candidates are combined through deterministic RRF and one shared reranker.
+Graphology builds a typed graph projection from SurrealDB and computes PageRank, connected components, and Louvain communities. Live web, exact, BM25, vector, and graph candidates are combined through deterministic RRF.
 
-Local multi-query retrieval batches query embeddings, keeps exact, BM25, and vector lanes independent through RRF, expands the graph once, and reranks once. Candidate bodies are currently read within their retrieval lanes before final fusion; different lanes or query variants can read the same body again. Graph-only all-project searches use a lightweight memory-node index and verified identity aliases to select at most four graph scopes instead of constructing every project graph at query time.
+By default, `project_memory_search` answers from indexes held in memory:
+
+- **Words:** documents, graph records with their facts, and functions with other file parts each have a BM25 index. A question matches when some of its words match, and each kind of content gives its own list.
+- **Meaning:** the question is compared with every document vector of the project. Code has no vectors.
+- **Several projects:** each project gives its matches, and matches of the same kind are ranked together by score. For the best graph matches, the search looks for the same entity in the other selected projects through a shared DOI, URL or given alias, and adds that entity's facts and their sources. If a project has two candidates for the entity, it adds none.
+
+The indexes load on the first search of a project. A small change is added without building them again, and a copy is kept in `search-cache/`. Multi-hop graph expansion still runs when a call names the `graph` lane in `retrieval_lanes`, and in live web searches with a `project_id`.
+
+With `SURF_RESEARCH_FAST_SEARCH=false`, or with a remote database, local search uses the database indexes instead. The next two paragraphs describe that search. It batches query embeddings, keeps exact, BM25, and vector lanes independent through RRF, expands the graph once, and reranks once. Candidate bodies are currently read within their retrieval lanes before final fusion; different lanes or query variants can read the same body again. Graph-only all-project searches use a lightweight memory-node index and verified identity aliases to select at most four graph scopes instead of constructing every project graph at query time.
 
 Project lanes read at most two scopes concurrently. Code BM25 rank metadata is shared within each query, then only selected project-owned bodies are hydrated. Scopes with up to 1,024 active-model vectors use exact cosine ranking over all their vectors; larger scopes use HNSW. The requested search scope, model and index format are unchanged.
 
@@ -210,10 +218,10 @@ The offline importer creates typed node labels and relationship types. The onlin
 - **PDF extraction:** LiteParse/PDFium, optional OCR, `pdf-lib` metadata parsing
 - **Code collection:** Local project roots and gated GitHub sparse download
 - **Code parsing:** Tree-sitter for files, symbols, imports, and call relations
-- **Code search:** Exact lookup, BM25, Multilingual E5 vector search, and graph PPR
+- **Code search:** Exact lookup and BM25 over functions and file parts
 - **Local database:** Embedded SurrealDB on RocksDB
 - **Hybrid retrieval:** Live web, papers, project memory, and codebase results combined through RRF
-- **Ranking:** Reciprocal Rank Fusion and shared vector reranking
+- **Ranking:** Reciprocal Rank Fusion; E5 reranking with live web and in the database search
 - **Graph analysis:** Graphology, PageRank, PPR, connected components, and Louvain communities
 - **Knowledge model:** Versioned ontology, data lineage, cross-project schema and entity linking
 - **Recovery:** CAPTCHA recovery, Playwright pool fallback, and deterministic parser self-healing

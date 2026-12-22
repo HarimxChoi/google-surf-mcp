@@ -79,6 +79,22 @@ All retrieved targets passed exact provenance readback. The conservative reranke
 
 The default remains HNSW for full-chunk semantic coverage. Compact indexes one representative chunk per source; it used less memory and matched aggregate recall in this short-record fixture, but can miss rare details near the tail of long sources.
 
+## Local search and compaction check
+
+These numbers come from a copy of one real research database on one Windows workstation: 35 projects, about 17,000 documents, and code in 27 projects. The questions were written for this database, and some of them were used while tuning the search. The data is private, so the check cannot be repeated from this repository.
+
+`memory compact` reduced the database from 37.7 GB to 4.35 GB, plus 0.9 GB of search files. After the run no fact was stored twice, and 99.9% of the records were in the search index. It took 62 minutes and up to 5.6 GB of memory; most of the time went to embedding texts that were not indexed yet.
+
+`project_memory_search` on the compacted copy, with three other wordings sent with each question:
+
+| Scope | Answer in the top 10 | Median time |
+|---|---:|---:|
+| One project, `source_families` set to code or to records | 183 of 195 | 0.15 to 0.27 s |
+| One project, no filter | 173 of 195 | 0.19 to 0.32 s |
+| Six projects, no filter, 80 of the questions | 69 of 80 | 2.5 to 2.7 s |
+
+The same 80 questions give 73 of 80 when only the right project is searched.
+
 ## Broker and durability check
 
 | Latest 100-query local soak | Result |
