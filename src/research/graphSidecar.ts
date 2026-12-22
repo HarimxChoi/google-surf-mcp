@@ -4,6 +4,7 @@ import { Worker } from 'node:worker_threads';
 import { MultiDirectedGraph, UndirectedGraph } from 'graphology';
 import { connectedComponents } from 'graphology-components';
 import { bidirectional } from 'graphology-shortest-path';
+import { exp } from './expFlags.js';
 import type { GraphAnalysis, GraphEdgeRecord, GraphNodeRecord, GraphProjection } from './contracts.js';
 
 type Louvain = typeof import('graphology-communities-louvain').default;
@@ -40,6 +41,10 @@ const RETRIEVABLE_NODE_KINDS = new Set([
   'source', 'symbol', 'document', 'plan', 'experiment', 'decision', 'assertion',
   'task', 'method', 'attempt', 'arm', 'measurement', 'byte_ledger', 'artifact',
 ]);
+
+export function isRetrievableNode(node: GraphNodeRecord): boolean {
+  return RETRIEVABLE_NODE_KINDS.has(node.kind) || (node as { searchable?: boolean }).searchable === true;
+}
 
 export function isRetrievalGraphEdge(edge: GraphEdgeRecord): boolean {
   return !NON_RETRIEVAL_EDGES.has(edge.type);
@@ -97,7 +102,7 @@ function pageRankIndex(projection: GraphProjection, bidirectional: boolean): Pag
 
 function directedGraph(projection: GraphProjection): MultiDirectedGraph {
   const graph = new MultiDirectedGraph();
-  for (const node of projection.nodes) graph.addNode(node.node_id, node);
+  for (const node of projection.nodes) graph.addNode(node.node_id);
   for (const edge of projection.edges) {
     if (!isRetrievalGraphEdge(edge)) continue;
     if (graph.hasNode(edge.source) && graph.hasNode(edge.target)) {
@@ -112,7 +117,7 @@ function directedGraph(projection: GraphProjection): MultiDirectedGraph {
 
 function communityGraph(projection: GraphProjection): UndirectedGraph {
   const graph = new UndirectedGraph();
-  for (const node of projection.nodes) graph.addNode(node.node_id, node);
+  for (const node of projection.nodes) graph.addNode(node.node_id);
   const weights = new Map<string, { source: string; target: string; weight: number }>();
   for (const edge of projection.edges) {
     if (!isRetrievalGraphEdge(edge)) continue;
@@ -320,7 +325,17 @@ export function rankGraphProjection(
       top[worst] = row;
     }
   }
-  return top.sort((a, b) => b.score - a.score || a.node.node_id.localeCompare(b.node.node_id));
+  top.sort((a, b) => b.score - a.score || a.node.node_id.localeCompare(b.node.node_id));
+  if (!exp.seedFirst()) return top;
+  // Keep the text-matched seeds in their search order; PageRank only fills the remaining slots.
+  const byId = new Map(projection.nodes.map(node => [node.node_id, node]));
+  const ceiling = (top[0]?.score ?? 0) + 1;
+  const first = seeds.map(id => byId.get(id))
+    .filter((node): node is GraphProjection['nodes'][number] => !!node && RETRIEVABLE_NODE_KINDS.has(node.kind) && (!eligible || eligible(node)))
+    .slice(0, cappedLimit)
+    .map((node, index) => ({ node, score: ceiling + cappedLimit - index }));
+  const taken = new Set(first.map(row => row.node.node_id));
+  return [...first, ...top.filter(row => !taken.has(row.node.node_id))].slice(0, cappedLimit);
 }
 
 export function stronglyConnectedCount(graph: MultiDirectedGraph): number {
@@ -405,9 +420,15 @@ export async function runGraphSidecar(
     return analyzeGraphProjection(projection, options);
   }
   return await new Promise<GraphAnalysis>((resolve, reject) => {
+    // The analysis reads ids, edge types and weights only; copying node text to the worker doubled its memory.
+    const structure = {
+      nodes: projection.nodes.map(({ node_id }) => ({ node_id })),
+      edges: projection.edges.map(({ edge_id, source, target, type, weight }) => ({ edge_id, source, target, type, weight })),
+    } as GraphProjection;
     const worker = new Worker(new URL('./graphWorker.js', import.meta.url), {
-      workerData: { projection, options },
-      execArgv: process.execArgv.filter((argument) => !argument.startsWith('--input-type')),
+      workerData: { projection: structure, options },
+      // Heap limits are process options, and a worker refuses them.
+      execArgv: process.execArgv.filter((argument) => !argument.startsWith('--input-type') && !argument.startsWith('--max-')),
     });
     worker.once('message', resolve);
     worker.once('error', reject);

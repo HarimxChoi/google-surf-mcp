@@ -58,6 +58,7 @@ describe('native parser source-map root integration', () => {
     await service.indexProject({ project_id: 'mapped-root', roots: [{ label: 'documents', path: source }] });
     await service.waitForIdle();
     const store = service['store'];
+    store.documentVectorsOnly = false;
     const [entry] = await store.listProjectSourceEntries('mapped-root');
     const bm25 = await store.searchProjectBm25('mapped-root', 'GPIO45', 5);
     expect(bm25[0]?.source_map?.pages.map(page => page.page)).toEqual([1, 2]);

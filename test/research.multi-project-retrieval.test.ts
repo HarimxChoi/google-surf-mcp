@@ -15,7 +15,7 @@ describe('bounded multi-project retrieval', () => {
   it('shares code rank metadata and hydrates only project-owned candidate bodies', async () => {
     const root = await mkdtemp(join(tmpdir(), 'surf-shared-source-ranks-'));
     roots.push(root);
-    const service = new ResearchService({ enabled: true, root: join(root, 'db'), endpoint: 'mem://', vectorModel: '' });
+    const service = new ResearchService({ enabled: true, root: join(root, 'db'), endpoint: 'mem://', vectorModel: '', fastSearch: false });
     try {
       for (const id of ['alpha', 'beta']) {
         const source = join(root, id);
@@ -41,6 +41,37 @@ describe('bounded multi-project retrieval', () => {
       const alpha = await service.store.searchProjectBm25('alpha', 'commonrankmarker', 5);
       expect(alpha).toHaveLength(1);
       expect(alpha[0].content).toContain('commonrankmarker alpha');
+    } finally {
+      await service.close();
+    }
+  });
+
+  it('searches several projects without any text index in the database', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'surf-several-fast-'));
+    roots.push(root);
+    const service = new ResearchService({ enabled: true, root: join(root, 'db'), endpoint: 'mem://', vectorModel: '' });
+    try {
+      for (const id of ['alpha', 'beta', 'gamma']) {
+        const source = join(root, id);
+        await mkdir(source);
+        await writeFile(join(source, `${id}.ts`), `export function ${id}Budget() {\n  return "shared ceiling of ${id}";\n}\n`);
+        await service.createProject(id, id);
+        await service.indexProject({ project_id: id, roots: [{ label: 'repo', path: source }] });
+        await service.writeCatalogRecord({ project_id: id, kind: 'method', operation: 'create', asset_id: `${id}-note`, idempotency_key: id, expected_revision: 0,
+          body: `The ${id} team keeps walruses.`, fields: { title: `${id} note` } });
+      }
+      await service.waitForIdle();
+      const db = await service.store.open();
+      const [chunk, body, graph, vector] = await db.query<Array<{ indexes: Record<string, string> }>>(
+        'INFO FOR TABLE chunk; INFO FOR TABLE source_body; INFO FOR TABLE graph_search_node; INFO FOR TABLE retrieval_vector').collect();
+      expect([chunk, body, graph, vector].flatMap(info => Object.values(info.indexes)).filter(text => /FULLTEXT|HNSW/.test(text))).toEqual([]);
+      const found = async (query: string, filters?: object) => (await service.searchBatch('alpha', query, [], 10, ['beta'], undefined, filters as never)).results;
+      expect(new Set((await found('walruses')).flatMap(row => row.project_ids))).toEqual(new Set(['alpha', 'beta']));
+      expect((await found('ceiling')).some(row => row.project_ids[0] === 'beta' && row.title.includes('betaBudget'))).toBe(true);
+      // Part of the words is enough, and a request for one lane gets only that lane.
+      expect((await found('walruses submarine')).length).toBeGreaterThan(0);
+      expect((await found('walruses', { retrieval_lanes: ['bm25'] })).every(row => row.source_family !== 'graph')).toBe(true);
+      expect((await service.searchFamilies('alpha', 'walruses', 5)).bm25.map(row => row.project_ids[0])).toEqual(['alpha']);
     } finally {
       await service.close();
     }

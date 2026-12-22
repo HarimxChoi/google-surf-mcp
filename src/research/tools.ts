@@ -1,3 +1,5 @@
+import { readJobHealth } from './jobHealth.js';
+import { buildStatus } from '../runtimeIdentity.js';
 import type { CallToolResult } from '../response.js';
 import { formatToolResponse, toErrorInfo } from '../response.js';
 import { ResearchQueryInterrupted } from './queryControl.js';
@@ -445,6 +447,8 @@ export async function projectMemoryTool(
       return formatToolResponse({
         doctor: {
           ...doctor,
+          jobs: readJobHealth(doctor.root) ?? null,
+          build: buildStatus(),
           adapter_process: separateAdapter ? {
             pid: process.pid,
             parent_pid: process.ppid,
@@ -826,7 +830,12 @@ export async function projectMemoryTool(
         changed_paths: input.changed_paths,
         removed_paths: input.removed_paths,
       });
-      return formatToolResponse({ index, memory: `${index.summary} | Status: ready` });
+      // The files can be searched when this job has written their function texts.
+      const waited = index.job_id && index.job_status !== 'done'
+        ? (await service.waitForJob(projectId, index.job_id, Number.MAX_SAFE_INTEGER, 60_000)).job : undefined;
+      const status = waited?.status ?? 'done';
+      return formatToolResponse({ index: waited ? { ...index, job_status: status } : index,
+        memory: `${index.summary} | Status: ${status === 'done' ? 'ready' : `${status}, job ${index.job_id}`}` });
     }
 
     if (input.record_type && (input.asset_kind || input.operation)) {

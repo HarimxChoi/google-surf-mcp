@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
+import { identityKey } from './identity.js';
 import type {
   AssertionRecord, CatalogAssetRecord, CatalogRevisionRecord, CodeRelationRecord, CodeSymbolRecord,
   DecisionRecord, EntityAliasRecord,
@@ -9,6 +10,7 @@ import type {
   ProjectSourceEntryRecord, ProjectSourceSnapshot,
 } from './contracts.js';
 import { normalizeEntityName } from './entities.js';
+import { exp } from './expFlags.js';
 
 export interface ProjectGraphSource {
   project: ProjectRecord;
@@ -31,6 +33,8 @@ export interface ProjectGraphSource {
   catalog_revisions?: CatalogRevisionRecord[];
 }
 
+const twinUrlKey = (value: string): string => identityKey(value) ?? value;
+
 function hash(value: string): string {
   return createHash('sha256').update(value).digest('hex').slice(0, 24);
 }
@@ -44,12 +48,35 @@ function canonicalRecord(value: Record<string, unknown> | undefined): string {
   return JSON.stringify(Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))));
 }
 
+const REVISION_LABEL_FIELDS = ['title', 'name', 'metric', 'label'];
+
 function catalogLabel(revision: CatalogRevisionRecord): string {
-  for (const key of ['title', 'name', 'metric', 'label']) {
+  for (const key of REVISION_LABEL_FIELDS) {
     const value = revision.fields[key];
     if (typeof value === 'string' && value.trim()) return value.trim();
   }
   return revision.asset_id;
+}
+
+const REVISION_REFERENCE_FIELDS: Array<[string, string]> = [
+  ['plan_revision_id', 'USES_PLAN'], ['plan_id', 'USES_PLAN'],
+  ['task_id', 'IMPLEMENTS_TASK'], ['task_ids', 'IMPLEMENTS_TASK'],
+  ['method_revision_id', 'USES_METHOD'], ['method_id', 'USES_METHOD'],
+  ['experiment_id', 'BELONGS_TO_EXPERIMENT'], ['attempt_id', 'OBSERVED_IN_ATTEMPT'],
+  ['arm_id', 'MEASURES_ARM'], ['parent_arm_id', 'DERIVED_FROM_ARM'],
+  ['control_arm_id', 'COMPARES_TO_ARM'], ['parent_ids', 'DERIVED_FROM_PARENT'],
+  ['model_id', 'MEASURES_MODEL'], ['feature_ids', 'USES_FEATURE'],
+  ['training_period_id', 'TRAINED_DURING'], ['evaluation_policy_id', 'EVALUATED_UNDER'],
+  ['checkpoint_id', 'HAS_CHECKPOINT'],
+];
+const REVISION_SCOPE_FIELDS = ['namespace', 'sport', 'folder', 'model_id'];
+const GRAPH_REVISION_FIELDS = new Set([...REVISION_REFERENCE_FIELDS.map(([field]) => field), ...REVISION_SCOPE_FIELDS, ...REVISION_LABEL_FIELDS]);
+
+// The part of a revision's fields the graph reads. Whole fields were 275 MB of JSON in one real project.
+export function graphRevisionFields(fields: Record<string, unknown>): Record<string, unknown> {
+  let scalars = 0;
+  return Object.fromEntries(Object.entries(fields).filter(([key, value]) => (
+    ['string', 'number', 'boolean'].includes(typeof value) && scalars++ < 12) || GRAPH_REVISION_FIELDS.has(key)));
 }
 
 function catalogSummary(revision: CatalogRevisionRecord): string | undefined {
@@ -69,7 +96,7 @@ function termLabels(term: OntologyTermRecord): string[] {
   return [...new Set([term.name, ...term.aliases].map(normalizeEntityName).filter(Boolean))];
 }
 
-function buildSchemaIndex(terms: OntologyTermRecord[]): SchemaIndex {
+export function buildSchemaIndex(terms: OntologyTermRecord[]): SchemaIndex {
   const active = terms.filter((term) => term.status === 'active');
   const parent = new Map(active.map((term) => [term.term_id, term.term_id]));
   const find = (termId: string): string => {
@@ -119,7 +146,7 @@ function buildSchemaIndex(terms: OntologyTermRecord[]): SchemaIndex {
   return { term_keys: termKeys, label_keys: labelKeys };
 }
 
-function stableIdentityAliases(entity: EntityRecord, aliases: EntityAliasRecord[]): EntityAliasRecord[] {
+export function stableIdentityAliases(entity: EntityRecord, aliases: EntityAliasRecord[]): EntityAliasRecord[] {
   return aliases.filter((alias) => {
     if (alias.status !== 'active') return false;
     if (alias.source === 'explicit') return true;
@@ -129,6 +156,20 @@ function stableIdentityAliases(entity: EntityRecord, aliases: EntityAliasRecord[
     return alias.normalized_alias !== entity.normalized_name
       && !/\s/.test(raw) && raw.length >= 8;
   });
+}
+
+export function assertionNode(projectId: string, assertion: AssertionRecord): GraphNodeRecord {
+  return {
+    node_id: graphId('assertion', projectId, assertion.assertion_id),
+    project_id: projectId,
+    kind: 'assertion',
+    label: assertion.predicate,
+    text: [assertion.subject, assertion.predicate, assertion.object,
+      assertion.value === undefined ? '' : String(assertion.value), assertion.unit,
+      assertion.context ? JSON.stringify(assertion.context) : ''].filter(Boolean).join(' ') || undefined,
+    source_id: assertion.assertion_id,
+    ...(assertion.context ? { assertion_context: assertion.context } : {}),
+  };
 }
 
 export function buildGraphProjection(sources: ProjectGraphSource[]): GraphProjection {
@@ -364,9 +405,16 @@ export function buildGraphProjection(sources: ProjectGraphSource[]): GraphProjec
     }
 
     const documentNodes = new Map<string, string>();
+    const twinMode = exp.titleTwin();
+    const documentByUrl = new Map<string, string>();
+    const documentByTitle = new Map<string, string>();
     for (const document of source.documents) {
       const node = graphId('document', projectId, document.document_id);
       documentNodes.set(document.document_id, node);
+      if (twinMode) {
+        if (document.url) documentByUrl.set(twinUrlKey(document.url), node);
+        if (document.title) documentByTitle.set(normalizeEntityName(document.title), node);
+      }
       addNode({
         node_id: node,
         project_id: projectId,
@@ -534,7 +582,7 @@ export function buildGraphProjection(sources: ProjectGraphSource[]): GraphProjec
         source_id: revision.revision_id,
         record_id: revision.asset_id,
         revision_id: revision.revision_id,
-        search_scope: Object.fromEntries(['namespace', 'sport', 'folder', 'model_id']
+        search_scope: Object.fromEntries(REVISION_SCOPE_FIELDS
           .filter(key => revision.fields[key] !== undefined).map(key => [key, revision.fields[key]])),
       });
       addInstanceOf(projectId, node, revision.kind);
@@ -557,17 +605,6 @@ export function buildGraphProjection(sources: ProjectGraphSource[]): GraphProjec
       });
       return node;
     };
-    const catalogReferenceFields: Array<[string, string]> = [
-      ['plan_revision_id', 'USES_PLAN'], ['plan_id', 'USES_PLAN'],
-      ['task_id', 'IMPLEMENTS_TASK'], ['task_ids', 'IMPLEMENTS_TASK'],
-      ['method_revision_id', 'USES_METHOD'], ['method_id', 'USES_METHOD'],
-      ['experiment_id', 'BELONGS_TO_EXPERIMENT'], ['attempt_id', 'OBSERVED_IN_ATTEMPT'],
-      ['arm_id', 'MEASURES_ARM'], ['parent_arm_id', 'DERIVED_FROM_ARM'],
-      ['control_arm_id', 'COMPARES_TO_ARM'], ['parent_ids', 'DERIVED_FROM_PARENT'],
-      ['model_id', 'MEASURES_MODEL'], ['feature_ids', 'USES_FEATURE'],
-      ['training_period_id', 'TRAINED_DURING'], ['evaluation_policy_id', 'EVALUATED_UNDER'],
-      ['checkpoint_id', 'HAS_CHECKPOINT'],
-    ];
     for (const revision of source.catalog_revisions ?? []) {
       const revisionNode = catalogRevisionNodes.get(revision.revision_id)!;
       const assetNode = catalogAssetNodes.get(revision.asset_id)
@@ -598,7 +635,7 @@ export function buildGraphProjection(sources: ProjectGraphSource[]): GraphProjec
           temporal,
         );
       }
-      for (const [field, relation] of catalogReferenceFields) {
+      for (const [field, relation] of REVISION_REFERENCE_FIELDS) {
         const raw = revision.fields[field];
         const values = Array.isArray(raw) ? raw : [raw];
         for (const value of values) {
@@ -678,9 +715,18 @@ export function buildGraphProjection(sources: ProjectGraphSource[]): GraphProjec
       aliasesByEntity.set(alias.entity_id, aliases);
     }
     for (const entity of source.entities.filter((row) => row.status !== 'merged')) {
+      const twin = twinMode ? ((aliasesByEntity.get(entity.entity_id) ?? [])
+        .map(alias => /^https?:\/\//i.test(alias.alias) ? documentByUrl.get(twinUrlKey(alias.alias)) : undefined)
+        .find(Boolean) ?? documentByTitle.get(normalizeEntityName(entity.canonical_name))) : undefined;
+      if (twin && twinMode === 'fold') {
+        entityNodes.set(entity.entity_id, twin);
+        nameToEntity.set(entity.normalized_name, twin);
+        continue;
+      }
       const node = graphId('entity', projectId, entity.entity_id);
       entityNodes.set(entity.entity_id, node);
       nameToEntity.set(entity.normalized_name, node);
+      if (twin) addEdge(projectId, node, twin, 'SAME_AS', 2);
       addNode({
         node_id: node,
         project_id: projectId,
@@ -716,18 +762,8 @@ export function buildGraphProjection(sources: ProjectGraphSource[]): GraphProjec
       return node;
     };
     for (const assertion of source.assertions) {
-      const node = graphId('assertion', projectId, assertion.assertion_id);
-      addNode({
-        node_id: node,
-        project_id: projectId,
-        kind: 'assertion',
-        label: assertion.predicate,
-        text: [assertion.subject, assertion.predicate, assertion.object,
-          assertion.value === undefined ? '' : String(assertion.value), assertion.unit,
-          assertion.context ? JSON.stringify(assertion.context) : ''].filter(Boolean).join(' ') || undefined,
-        source_id: assertion.assertion_id,
-        ...(assertion.context ? { assertion_context: assertion.context } : {}),
-      });
+      const { node_id: node } = assertionNode(projectId, assertion);
+      addNode(assertionNode(projectId, assertion));
       addInstanceOf(projectId, node, 'assertion');
       addEdge(projectId, resolveEntityNode(assertion.subject), node, 'ASSERTS', 2, {
         evidence_ids: assertion.evidence_ids,
@@ -806,6 +842,7 @@ export function buildGraphProjection(sources: ProjectGraphSource[]): GraphProjec
     storage: 'content-addressed-artifact-v3',
     analysis: 'louvain-validated-v3',
     source_versions: sourceVersions,
+    ...(exp.recordText() ? { record_text: true } : {}),
     nodes: sortedNodes.map((node) => [
       node.node_id, node.kind, node.label, node.text, node.url, node.source_id,
     ]),

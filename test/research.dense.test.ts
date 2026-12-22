@@ -389,6 +389,7 @@ describe('vector retrieval', () => {
       root,
       endpoint: 'mem://',
       embeddingProvider: embeddings,
+      fastSearch: false,
     });
     const hit = (title: string, family: LocalSearchHit['retrieval_family']): LocalSearchHit => ({
       title,
@@ -529,6 +530,7 @@ describe('vector retrieval', () => {
       root,
       endpoint: 'mem://',
       embeddingProvider: embeddings,
+      fastSearch: false,
     });
     try {
       await service.createProject('Deadline query', 'deadline-query');

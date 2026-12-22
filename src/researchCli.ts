@@ -1,3 +1,5 @@
+import { readJobHealth } from './research/jobHealth.js';
+import { buildStatus } from './runtimeIdentity.js';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { loadConfig } from './config.js';
@@ -17,7 +19,7 @@ function required(args: string[], name: string): string {
 
 export async function runResearchCli(args: string[]): Promise<void> {
   const config = loadConfig();
-  const service = createSharedResearchService({
+  const options = {
     enabled: true,
     root: config.researchRoot,
     endpoint: config.researchDbEndpoint,
@@ -28,12 +30,27 @@ export async function runResearchCli(args: string[]): Promise<void> {
     vectorThreads: config.researchVectorThreads,
     vectorBatchSize: config.researchVectorBatchSize,
     vectorBackend: config.researchVectorBackend,
+    fastSearch: config.researchFastSearch,
     repositoryAuto: config.researchRepoAuto,
     repositoryMaxSourceBytes: config.researchRepoAutoMaxMb * 1024 * 1024,
     repositoryMaxSourceFiles: config.researchRepoAutoMaxFiles,
-    queryTimeoutMs: config.researchQueryTimeoutMs,
+    queryTimeoutMs: config.researchQueryTimeoutMs, openTimeoutMs: config.researchOpenTimeoutMs,
     graphCacheMaxBytes: config.researchGraphCacheMaxMb * 1024 * 1024,
-  }, {
+  };
+  if (args[0] === 'memory' && args[1] === 'compact') {
+    const { compactStore, runCompactStage } = await import('./research/storeCompact.js');
+    const log = (message: string) => { process.stderr.write(`${message}\n`); };
+    if (args.includes('--stage')) {
+      const result = await runCompactStage(options, log);
+      process.stdout.write(JSON.stringify(result), () => process.exit(0));
+      return;
+    }
+    const report = await compactStore(options, { log,
+      stageCommand: [...process.execArgv, process.argv[1]!, 'memory', 'compact', '--stage'] });
+    process.stdout.write(`${JSON.stringify(report, null, args.includes('--json') ? 2 : 0)}\n`);
+    return;
+  }
+  const service = createSharedResearchService(options, {
     idleMs: config.researchBrokerIdleMs,
     readConcurrency: config.researchReadConcurrency,
     workerSoftMemoryBytes: config.researchWorkerSoftMemoryMb * 1024 * 1024,
@@ -42,7 +59,7 @@ export async function runResearchCli(args: string[]): Promise<void> {
     const [group, command] = args;
     let result: unknown;
     if (group === 'doctor') {
-      result = await service.peekStatus();
+      result = { ...await service.peekStatus(), jobs: readJobHealth(config.researchRoot) ?? null, build: buildStatus() };
     } else if (group === 'daemon' && command === 'start') {
       result = await service.passiveStatus();
     } else if (group === 'daemon' && command === 'drain') {
@@ -91,8 +108,16 @@ export async function runResearchCli(args: string[]): Promise<void> {
         required(args, '--id'),
         option(args, '--reason'),
       );
+    } else if (group === 'job' && command === 'requeue') {
+      const status = option(args, '--status') ?? 'cancelled';
+      if (!['cancelled', 'failed', 'all'].includes(status)) throw new Error('--status must be cancelled, failed or all');
+      result = await service.requeueJobs({
+        statuses: status === 'all' ? ['cancelled', 'failed'] : [status as 'cancelled' | 'failed'],
+        project_id: option(args, '--project'),
+        dry_run: !args.includes('--apply'),
+      });
     } else {
-      throw new Error('usage: doctor | daemon start|drain | memory get|sync|current | job wait|cancel');
+      throw new Error('usage: doctor | daemon start|drain | memory get|sync|current|compact | job wait|cancel|requeue');
     }
     process.stdout.write(`${JSON.stringify(result, null, args.includes('--json') ? 2 : 0)}\n`);
   } finally {

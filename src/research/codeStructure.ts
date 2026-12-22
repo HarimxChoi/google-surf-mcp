@@ -316,7 +316,8 @@ export async function runCodeStructureBatchStream(
       if (batch.done) return;
         const worker = new Worker(
           new URL('./codeWorker.js', import.meta.url),
-          { execArgv: process.execArgv.filter((argument) => !argument.startsWith('--input-type')) },
+          // Heap limits are process options, and a worker refuses them.
+          { execArgv: process.execArgv.filter((argument) => !argument.startsWith('--input-type') && !argument.startsWith('--max-')) },
         );
         try {
           const result = await runWorkerBatch(worker, batch.value);

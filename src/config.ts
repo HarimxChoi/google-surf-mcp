@@ -1,4 +1,4 @@
-import { homedir } from 'node:os';
+import { homedir, totalmem } from 'node:os';
 import { join, resolve } from 'node:path';
 import { cascadeStatePath } from './cascadeStore.js';
 import { DEFAULT_RESEARCH_VECTOR_MODEL } from './research/dense.js';
@@ -46,6 +46,7 @@ export interface Config {
   researchVectorThreads: number;
   researchVectorBatchSize: number;
   researchVectorBackend: ResearchVectorBackend;
+  researchFastSearch: boolean;
   researchRepoAuto: boolean;
   researchRepoAutoMaxMb: number;
   researchRepoAutoMaxFiles: number;
@@ -54,6 +55,7 @@ export interface Config {
   researchQueryTimeoutMs: number;
   researchGraphCacheMaxMb: number;
   researchWorkerSoftMemoryMb: number;
+  researchOpenTimeoutMs: number;
 
   // Composite cloud flag: enables insecureTls + noSandbox + pool disabled +
   // tier-3 fail-fast. Cascade itself runs unchanged in cloud mode.
@@ -147,6 +149,12 @@ function parseChromePath(v: string | undefined): string | undefined {
   return v || undefined;
 }
 
+// An open store with the vector model uses about 1.8 GB, and one large project graph about 3 GB, so 2 GB stopped every
+// background run. An eighth of the machine's memory, between 2 and 4 GB.
+export function defaultWorkerSoftMemoryMb(totalBytes = totalmem()): number {
+  return Math.min(4_096, Math.max(2_048, Math.floor(totalBytes / 8 / 1024 / 1024)));
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const profileRoot = env.SURF_PROFILE_ROOT || join(homedir(), '.google-surf-mcp');
   const cloudMode = parseBool(env.SURF_CLOUD_MODE, false);
@@ -187,13 +195,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     researchVectorThreads: parseInt0(env.SURF_RESEARCH_VECTOR_THREADS, 4, 1, 16),
     researchVectorBatchSize: parseInt0(env.SURF_RESEARCH_VECTOR_BATCH_SIZE, 8, 1, 32),
     researchVectorBackend: parseResearchVectorBackend(env.SURF_RESEARCH_VECTOR_BACKEND),
+    researchFastSearch: parseBool(env.SURF_RESEARCH_FAST_SEARCH, true),
     researchRepoAuto: parseBool(env.SURF_RESEARCH_REPO_AUTO, true),
     researchRepoAutoMaxMb: parseInt0(env.SURF_RESEARCH_REPO_AUTO_MAX_MB, 20, 1, 500),
     researchRepoAutoMaxFiles: parseInt0(env.SURF_RESEARCH_REPO_AUTO_MAX_FILES, 2_000, 10, 20_000),
     researchBrokerIdleMs: parseInt0(env.SURF_RESEARCH_BROKER_IDLE_MS, 60_000, 100, 60 * 60_000),
     researchReadConcurrency: parseInt0(env.SURF_RESEARCH_READ_CONCURRENCY, 4, 1, 16),
     researchGraphCacheMaxMb: parseInt0(env.SURF_RESEARCH_GRAPH_CACHE_MAX_MB, 64, 0, 4_096),
-    researchWorkerSoftMemoryMb: parseInt0(env.SURF_RESEARCH_WORKER_SOFT_MEMORY_MB, 2_048, 128, 65_536),
+    researchWorkerSoftMemoryMb: parseInt0(env.SURF_RESEARCH_WORKER_SOFT_MEMORY_MB, defaultWorkerSoftMemoryMb(), 128, 65_536),
+    // A large store on a busy hard disk took up to 20 seconds to open.
+    researchOpenTimeoutMs: parseInt0(env.SURF_RESEARCH_OPEN_TIMEOUT_MS, 60_000, 1_000, 10 * 60_000),
     researchQueryTimeoutMs: parseInt0(
       env.SURF_RESEARCH_QUERY_TIMEOUT_MS,
       DEFAULT_RESEARCH_QUERY_TIMEOUT_MS,

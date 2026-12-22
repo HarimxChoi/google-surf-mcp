@@ -850,6 +850,7 @@ describe('research project memory', () => {
       },
     });
     await service.waitForIdle();
+    Reflect.set(service, 'fast', false);
     const store = Reflect.get(service, 'store') as {
       searchProjectBm25: typeof service.search;
     };

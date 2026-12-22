@@ -26,6 +26,15 @@ import { summarizeAssertionAggregate, type NumericGroup } from './aggregate.js';
 import { applyEmbeddedStorageDefaults } from './resources.js';
 import { RetrievalReadCache, retrievalBodyBytes } from './retrievalReadCache.js';
 import { readExtractionProvenance } from '../extractionProvenance.js';
+import { cleanIndexText, exp } from './expFlags.js';
+import { normalizeEntityName } from './entities.js';
+import { graphRevisionFields } from './graphProjection.js';
+import type { JobHealth } from './jobHealth.js';
+import { isCompacted } from './compactMarker.js';
+import { readJobSourceArchive, type ArchivedJobSources } from './jobSourceArchive.js';
+import { bestPassage, mapLimited, PathIndex, sumWordScores } from './anyWords.js';
+import { SearchIndexes } from './searchIndexes.js';
+import type { FunctionCard } from './functionCards.js';
 import { documentSourceRefs, readDocumentSourceMap, sliceDocumentSourceMaps,
   type DocumentSourceMap, type DocumentSourceRefs } from '../documentSourceMap.js';
 
@@ -79,7 +88,6 @@ DEFINE TABLE IF NOT EXISTS project_source_change SCHEMALESS;
   DEFINE TABLE IF NOT EXISTS retrieval_generation SCHEMALESS;
   DEFINE TABLE IF NOT EXISTS embedding_cache SCHEMALESS;
 DEFINE ANALYZER IF NOT EXISTS research_text TOKENIZERS blank,class,camel FILTERS lowercase;
-DEFINE INDEX IF NOT EXISTS chunk_text ON TABLE chunk FIELDS text FULLTEXT ANALYZER research_text BM25;
 DEFINE INDEX IF NOT EXISTS catalog_asset_project ON TABLE catalog_asset FIELDS project_id, kind;
 DEFINE INDEX IF NOT EXISTS catalog_revision_asset ON TABLE catalog_revision FIELDS asset_id, revision;
 DEFINE INDEX IF NOT EXISTS catalog_event_project ON TABLE catalog_event FIELDS project_id, recorded_at;
@@ -89,7 +97,6 @@ DEFINE INDEX IF NOT EXISTS artifact_location_project ON TABLE artifact_location_
 DEFINE INDEX IF NOT EXISTS operation_idempotency ON TABLE operation_receipt FIELDS project_id, idempotency_key UNIQUE;
 DEFINE INDEX IF NOT EXISTS catalog_alias_lookup ON TABLE catalog_alias FIELDS project_id, alias UNIQUE;
 DEFINE INDEX IF NOT EXISTS chunk_document ON TABLE chunk FIELDS document_id, chunk_set_id;
-DEFINE INDEX IF NOT EXISTS source_body_text ON TABLE source_body FIELDS text FULLTEXT ANALYZER research_text BM25;
 DEFINE INDEX IF NOT EXISTS membership_project ON TABLE project_document FIELDS project_id;
 DEFINE INDEX IF NOT EXISTS event_project ON TABLE search_event FIELDS project_id;
 DEFINE INDEX IF NOT EXISTS plan_project ON TABLE plan_revision FIELDS project_id;
@@ -109,11 +116,14 @@ DEFINE INDEX IF NOT EXISTS intent_session ON TABLE intent_revision FIELDS memory
   DEFINE INDEX IF NOT EXISTS alias_name ON TABLE entity_alias FIELDS project_id, normalized_alias;
   DEFINE INDEX IF NOT EXISTS entity_operation_project ON TABLE entity_operation FIELDS project_id;
   DEFINE INDEX IF NOT EXISTS job_project ON TABLE knowledge_job FIELDS project_id;
+  DEFINE INDEX IF NOT EXISTS job_latest ON TABLE knowledge_job FIELDS project_id, kind, updated_at;
+  DEFINE INDEX IF NOT EXISTS job_status ON TABLE knowledge_job FIELDS status;
   DEFINE INDEX IF NOT EXISTS job_key_unique ON TABLE knowledge_job FIELDS job_key UNIQUE;
-  DEFINE INDEX IF NOT EXISTS graph_search_text ON TABLE graph_search_node FIELDS text FULLTEXT ANALYZER research_text BM25;
   DEFINE INDEX IF NOT EXISTS graph_search_project ON TABLE graph_search_node FIELDS project_id, projection_id;
   DEFINE INDEX IF NOT EXISTS code_symbol_project ON TABLE code_symbol FIELDS project_id;
   DEFINE INDEX IF NOT EXISTS code_symbol_source ON TABLE code_symbol FIELDS project_id, source_entry_id;
+  DEFINE TABLE IF NOT EXISTS code_card SCHEMALESS;
+  DEFINE INDEX IF NOT EXISTS code_card_snapshot ON TABLE code_card FIELDS project_id, snapshot_id;
   DEFINE INDEX IF NOT EXISTS code_symbol_snapshot ON TABLE code_symbol FIELDS project_id, snapshot_id;
   DEFINE INDEX IF NOT EXISTS code_relation_project ON TABLE code_relation FIELDS project_id;
   DEFINE INDEX IF NOT EXISTS code_relation_snapshot ON TABLE code_relation FIELDS project_id, snapshot_id;
@@ -144,9 +154,22 @@ function utf8Page(text: string, requestedStart: number, requestedBytes: number):
     ...(end < bytes.length ? { next: end } : {}),
   };
 }
-const HNSW_SCHEMA = 'DEFINE INDEX IF NOT EXISTS retrieval_vector_embedding ON TABLE retrieval_vector FIELDS embedding HNSW DIMENSION 384 TYPE F32 DIST COSINE;';
+const HNSW_SCHEMA = (): string => `DEFINE INDEX IF NOT EXISTS retrieval_vector_embedding ON TABLE retrieval_vector FIELDS embedding HNSW DIMENSION 384 TYPE ${exp.hnswType()} DIST COSINE;`;
+// Only for searches inside the database. Fast search keeps its own indexes in memory and needs neither these nor graph_search_node.
+const TEXT_INDEXES = [['chunk_text', 'chunk'], ['source_body_text', 'source_body'], ['graph_search_text', 'graph_search_node']];
 const HNSW_SEARCH_EF = 400;
+const WIDE_KNN = [400, 1_600];
+
 const VECTOR_SCORE_SCALE = 100_000;
+
+function fuseByRank(lists: LocalSearchHit[][], limit: number): LocalSearchHit[] {
+  return lists.flatMap((rows) => rows.map((row, index) => ({ row, score: 1 / (60 + index + 1) })))
+    .sort((a, b) => b.score - a.score || a.row.title.localeCompare(b.row.title)).slice(0, limit).map(({ row }) => row);
+}
+
+function vectorId(projectId: string, itemId: string): RecordId {
+  return new RecordId('retrieval_vector', createHash('sha256').update(`${projectId}\0${itemId}`).digest('hex'));
+}
 
 function stableVectorScore(value: number): number {
   return Math.round(value * VECTOR_SCORE_SCALE);
@@ -265,6 +288,21 @@ export interface RetrievalDeltaPlan extends RetrievalDeltaResult {
   previous_items: RetrievalItemState[];
 }
 
+interface UpsertRow { id: RecordId; data: Record<string, unknown> }
+const UPSERT_ROWS = 'FOR $row IN $rows { UPSERT $row.id CONTENT $row.data RETURN NONE }';
+
+// Splits rows by count and by a second weight, so one long item cannot make a transaction unbounded.
+function* boundedBatches<T>(rows: T[], maxRows: number, weigh: (row: T) => number, maxWeight: number): Generator<T[]> {
+  let batch: T[] = [], weight = 0;
+  for (const row of rows) {
+    const next = weigh(row);
+    if (batch.length && (batch.length >= maxRows || weight + next > maxWeight)) { yield batch; batch = []; weight = 0; }
+    batch.push(row);
+    weight += next;
+  }
+  if (batch.length) yield batch;
+}
+
 export interface RetrievalScope { document_ids: string[]; source_ids: string[]; content_hashes: string[] }
 
 export interface CommitCatalogRevisionInput {
@@ -338,6 +376,13 @@ export class ResearchStore {
   private db?: Surreal;
   private opening?: Promise<Surreal>;
   private readonly retrievalReads = new RetrievalReadCache();
+  readonly searchIndexes: SearchIndexes;
+  documentVectorsOnly = false;
+  // Words are searched in memory, so the database holds no text or vector index of its own.
+  wordsInMemory = false;
+  private jobArchive?: { name: string; sources: Promise<ArchivedJobSources> };
+  // True once a compact run has finished on this store; decides the search and row format.
+  compacted = false;
 
   constructor(
     private readonly root: string,
@@ -346,7 +391,14 @@ export class ResearchStore {
     private readonly vectorBackend: 'hnsw' | 'exhaustive' | 'compact' = 'hnsw',
     private readonly databaseNamespace = 'google_surf',
     private readonly databaseName = 'research',
-  ) {}
+    private readonly openTimeoutMs = 15_000,
+  ) {
+    // Copies on disk only make sense next to a database on disk.
+    this.searchIndexes = new SearchIndexes(async () => await this.open(), endpoint.startsWith('rocksdb:') ? root : undefined);
+  }
+
+  // The in-memory indexes follow the writes of this process, so they need a database that nothing else writes.
+  get embedded(): boolean { return !/^(?:wss?|https?):\/\//i.test(this.endpoint); }
 
   isOpen(): boolean {
     return Boolean(this.db || this.opening);
@@ -358,13 +410,24 @@ export class ResearchStore {
 
   private async readSourceBodies(hashes: string[]): Promise<Map<string, { content_hash: string; text: string }>> {
     return await this.retrievalReads.read('source-body', hashes, async missing => {
-      const db = await this.open();
-      const [rows] = await db.query<[Array<{ content_hash: string; text: string }>]>(
-        'SELECT content_hash, text FROM $body_records WHERE content_hash IN $hashes',
-        { hashes: missing, body_records: missing.map(hash => new RecordId('source_body', hash)) },
-      ).collect();
+      const rows = await this.fetchSourceBodies(missing);
       return new Map(rows.map(row => [row.content_hash, row]));
     }, row => retrievalBodyBytes(row.text));
+  }
+
+  // By record id and in pages: a list condition on content_hash compares every body with every hash,
+  // and one query for a whole project passes the query time limit.
+  private async fetchSourceBodies(hashes: string[]): Promise<Array<{ content_hash: string; text: string }>> {
+    const db = await this.open();
+    const bodies: Array<{ content_hash: string; text: string }> = [];
+    for (let index = 0; index < hashes.length; index += 500) {
+      const [page] = await db.query<[Array<{ content_hash: string; text: string }>]>(
+        'SELECT content_hash, text FROM $body_records WHERE id != NONE',
+        { body_records: hashes.slice(index, index + 500).map(hash => new RecordId('source_body', hash)) },
+      ).collect();
+      for (const row of page) bodies.push(row);
+    }
+    return bodies;
   }
 
   async open(): Promise<Surreal> {
@@ -382,7 +445,11 @@ export class ResearchStore {
   private async connect(): Promise<Surreal> {
     await mkdir(this.root, { recursive: true });
     // The embedded engine otherwise budgets its cache like a dedicated DB server.
-    if (this.endpoint.startsWith('rocksdb:')) applyEmbeddedStorageDefaults();
+    if (this.endpoint.startsWith('rocksdb:')) {
+      this.compacted = isCompacted(this.root);
+      applyEmbeddedStorageDefaults();
+      if (this.compacted) process.env.SURREAL_ROCKSDB_BLOB_COMPRESSION_TYPE ??= 'zstd';
+    }
     const [{ Surreal, createRemoteEngines }, { createNodeEngines }] = await Promise.all([
       import('surrealdb'),
       import('@surrealdb/node'),
@@ -390,7 +457,8 @@ export class ResearchStore {
     const db = new Surreal({
       engines: {
         ...createRemoteEngines(),
-        ...createNodeEngines({
+        // Compact runs without a limit; the engine never finishes opening when the limit is above 255 seconds.
+        ...createNodeEngines(this.queryTimeoutMs === Infinity ? {} : {
           query_timeout: Math.max(1, Math.ceil(this.queryTimeoutMs / 1_000)),
           transaction_timeout: Math.max(60, Math.ceil(this.queryTimeoutMs / 1_000)),
         }),
@@ -414,7 +482,7 @@ export class ResearchStore {
       await Promise.race([
         connect,
         new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error('research database open timed out after 15 seconds')), 15_000);
+          timer = setTimeout(() => reject(new Error(`research database open timed out after ${this.openTimeoutMs / 1_000} seconds`)), this.openTimeoutMs);
         }),
       ]);
     } catch (error) {
@@ -424,8 +492,14 @@ export class ResearchStore {
       clearTimeout(timer);
     }
     await db.query(SCHEMA).collect();
-    if (this.vectorBackend === 'hnsw' || this.vectorBackend === 'compact') {
-      await db.query(HNSW_SCHEMA).collect();
+    // A compacted store may have no such index yet; it is then built in the background, because it takes minutes.
+    const build = this.compacted ? ' CONCURRENTLY' : '';
+    if (!this.wordsInMemory) await db.query(TEXT_INDEXES.map(([name, table]) => (
+      `DEFINE INDEX IF NOT EXISTS ${name} ON TABLE ${table} FIELDS text FULLTEXT ANALYZER research_text BM25${build}`)).join(';')).collect();
+    if (this.wordsInMemory) {
+      // Indexes of an older store stay until it is compacted.
+    } else if (this.vectorBackend === 'hnsw' || this.vectorBackend === 'compact') {
+      await db.query(HNSW_SCHEMA().replace(/;$/, build)).collect();
     } else {
       await db.query('REMOVE INDEX IF EXISTS retrieval_vector_embedding ON TABLE retrieval_vector;').collect();
     }
@@ -485,6 +559,7 @@ export class ResearchStore {
       forgot_at: now,
       updated_at: now,
     }).retry({ attempts: 5, retryable: isTransactionConflict });
+    await this.searchIndexes.forget(projectId);
     return withoutId(value as RecordWithId<ProjectRecord>);
   }
 
@@ -503,7 +578,7 @@ export class ResearchStore {
     const [rows] = await db.query<[ProjectRecord[]]>(
       `SELECT project_id, name, status, created_at, updated_at,
         active_plan_revision_id, current_plan_asset_id, current_plan_revision_id,
-        active_source_snapshot_id, active_code_snapshot_id,
+        active_source_snapshot_id, active_code_snapshot_id, code_prune_pending, function_cards_snapshot_id,
         active_graph_projection_id,
         graph_dirty_at, active_graph_dirty_at, catalog_generation, purpose,
         user_constraints, protected_parent_ids
@@ -1122,6 +1197,32 @@ export class ResearchStore {
     return await Promise.all(rows.map(async (revision) => await this.hydrateArtifactManifest(db, revision)));
   }
 
+  async catalogRevisionFields(revisionIds: string[]): Promise<Array<{ revision_id: string; fields?: Record<string, unknown> }>> {
+    const db = await this.open();
+    const [rows] = await db.query<[Array<{ revision_id: string; fields?: Record<string, unknown> }>]>(
+      'SELECT revision_id, fields FROM $ids WHERE id != NONE', { ids: revisionIds.map((id) => catalogRecordId('catalog_revision', id)) },
+    ).collect();
+    return rows;
+  }
+
+  // The start of each body, read by record id; bodies kept in chunks give their first chunk.
+  async blobTexts(blobIds: string[], chars = 2_000): Promise<Array<{ blob_id: string; text: string }>> {
+    const db = await this.open();
+    const [blobs] = await db.query<[Array<{ blob_id: string; storage?: string; text: string }>]>(
+      "SELECT blob_id, storage, string::slice(text ?? '', 0, $chars) AS text FROM $ids WHERE id != NONE",
+      { ids: blobIds.map((id) => catalogRecordId('content_blob', id)), chars },
+    ).collect();
+    const chunked = blobs.filter((blob) => blob.storage === 'chunks');
+    if (!chunked.length) return blobs;
+    const [chunks] = await db.query<[Array<{ blob_id: string; data_base64: string }>]>(
+      'SELECT blob_id, data_base64 FROM $ids WHERE id != NONE',
+      { ids: chunked.map((blob) => catalogRecordId('content_blob_chunk', `${blob.blob_id}\u00000`)) },
+    ).collect();
+    const first = new Map(chunks.map((chunk) => [chunk.blob_id, Buffer.from(chunk.data_base64, 'base64').toString('utf8').slice(0, chars)]));
+    return blobs.map((blob) => ({ blob_id: blob.blob_id, text: first.get(blob.blob_id) ?? blob.text }));
+  }
+
+  // Revisions carry only the fields the graph reads; they are fetched in pages so the rest is released at once.
   async listCatalogGraphRecords(projectId: string): Promise<{
     assets: CatalogAssetRecord[];
     revisions: CatalogRevisionRecord[];
@@ -1132,11 +1233,23 @@ export class ResearchStore {
        WHERE project_id = $project_id ORDER BY asset_id ASC`,
       { project_id: projectId },
     ).collect();
-    const [revisions] = await db.query<[CatalogRevisionRecord[]]>(
-      `SELECT * OMIT id FROM catalog_revision
+    const [ids] = await db.query<[Array<{ id: RecordId }>]>(
+      `SELECT id, asset_id, revision FROM catalog_revision
        WHERE project_id = $project_id ORDER BY asset_id ASC, revision ASC`,
       { project_id: projectId },
     ).collect();
+    const revisions: CatalogRevisionRecord[] = [];
+    for (let index = 0; index < ids.length; index += 200) {
+      const page = ids.slice(index, index + 200).map((row) => row.id);
+      const [rows] = await db.query<[Array<CatalogRevisionRecord & { id: RecordId }>]>('SELECT * FROM $ids WHERE id != NONE', { ids: page }).collect();
+      const byId = new Map(rows.map((row) => [String(row.id.id), row]));
+      for (const id of page) {
+        const row = byId.get(String(id.id));
+        if (!row) continue;
+        const { id: _id, ...revision } = row;
+        revisions.push({ ...revision, fields: graphRevisionFields(revision.fields ?? {}) });
+      }
+    }
     return { assets, revisions };
   }
 
@@ -1425,6 +1538,27 @@ export class ResearchStore {
     return rows;
   }
 
+  // An entity by its ID, or by a name that only one entity of the project has.
+  async findEntity(projectId: string, idOrName: string): Promise<EntityRecord | undefined> {
+    const entity = await this.getEntity(idOrName);
+    if (entity) return entity.project_id === projectId ? entity : undefined;
+    const [rows] = await (await this.open()).query<[EntityRecord[]]>(
+      'SELECT * OMIT id FROM entity WHERE project_id = $project_id AND normalized_name = $name',
+      { project_id: projectId, name: normalizeEntityName(idOrName) },
+    ).collect();
+    const active = rows.filter((row) => row.status !== 'merged');
+    return active.length === 1 ? active[0] : undefined;
+  }
+
+  // Current facts about an entity, whether they name it by ID or by name.
+  async listEntityAssertions(entity: EntityRecord): Promise<AssertionRecord[]> {
+    const pages = await (await this.open()).query<AssertionRecord[][]>(
+      [entity.entity_id, entity.canonical_name].map((_, n) => `SELECT * OMIT id FROM assertion WHERE project_id = $project_id AND subject = $s${n}`).join(';'),
+      { project_id: entity.project_id, s0: entity.entity_id, s1: entity.canonical_name },
+    ).collect();
+    return pages.flat().filter((row) => row.status === 'suggested' || row.status === 'confirmed');
+  }
+
   async putEntityAlias(alias: EntityAliasRecord): Promise<EntityAliasRecord> {
     const db = await this.open();
     const value = await db.upsert<EntityAliasRecord>(new RecordId('entity_alias', alias.alias_id))
@@ -1517,7 +1651,7 @@ export class ResearchStore {
     }
     const [rows] = await db.query<[Array<{ entry_id: string }>]>(
       `SELECT entry_id FROM project_source_entry
-       WHERE project_id = $project_id AND entry_id = $source_id LIMIT 1`,
+       WHERE project_id = $project_id AND entry_id = $source_id`,
       { project_id: projectId, source_id: sourceId },
     ).collect();
     return rows.length > 0;
@@ -1649,12 +1783,91 @@ export class ResearchStore {
     return withoutId(value as RecordWithId<KnowledgeJobRecord>);
   }
 
+  // Unfinished jobs, and failed ones that are due for another try.
   async listPendingKnowledgeJobs(): Promise<KnowledgeJobRecord[]> {
     const db = await this.open();
-    const [rows] = await db.query<[KnowledgeJobRecord[]]>(
-      "SELECT * OMIT id FROM knowledge_job WHERE status IN ['queued', 'running'] ORDER BY created_at ASC",
+    const lists = await db.query<[KnowledgeJobRecord[], KnowledgeJobRecord[], KnowledgeJobRecord[]]>(
+      `SELECT * OMIT id FROM knowledge_job WHERE status = 'queued';
+       SELECT * OMIT id FROM knowledge_job WHERE status = 'running';
+       SELECT * OMIT id FROM knowledge_job WHERE status = 'failed' AND retry_at != NONE AND retry_at <= $now`,
+      { now: new Date().toISOString() },
     ).collect();
-    return rows;
+    return lists.flat().sort((left, right) => left.created_at < right.created_at ? -1 : left.created_at > right.created_at ? 1 : 0);
+  }
+
+  // A forgotten project cannot be opened any more, so its unfinished jobs would stop every restart.
+  async cancelForgottenJobs(): Promise<void> {
+    const db = await this.open();
+    const [forgotten] = await db.query<[string[]]>("SELECT VALUE project_id FROM project WHERE status = 'forgotten'").collect();
+    if (!forgotten.length) return;
+    for (const status of ['queued', 'running', 'failed']) await db.query(
+      `UPDATE knowledge_job SET status = 'cancelled', cancel_reason = 'project forgotten', retry_at = NONE, updated_at = $now
+       WHERE status = $status AND project_id IN $forgotten RETURN NONE`, { status, forgotten, now: new Date().toISOString() },
+    ).collect();
+  }
+
+  async jobHealth(): Promise<Omit<JobHealth, 'observed_at'>> {
+    const db = await this.open();
+    const count = "(SELECT count() AS n FROM knowledge_job WHERE status = ";
+    const [queued, running, failed, retrying, oldest] = await db.query<[number, number, number, number, string | undefined]>(
+      `RETURN ${count}'queued' GROUP ALL)[0].n ?? 0; RETURN ${count}'running' GROUP ALL)[0].n ?? 0;
+       RETURN ${count}'failed' GROUP ALL)[0].n ?? 0; RETURN ${count}'failed' AND retry_at != NONE GROUP ALL)[0].n ?? 0;
+       RETURN (SELECT VALUE created_at FROM knowledge_job WHERE status = 'queued' ORDER BY created_at ASC LIMIT 1)[0]`,
+    ).collect();
+    return { queued, running, retrying, failed: failed - retrying, ...(oldest ? { oldest_unfinished_at: oldest } : {}) };
+  }
+
+  // Stopped index jobs that can run again. Of several jobs for one record only the newest is returned, because a run always
+  // indexes the current version.
+  async listRequeueableJobs(statuses: Array<'cancelled' | 'failed'>, projectId?: string): Promise<KnowledgeJobRecord[]> {
+    const db = await this.open();
+    const newest = new Map<string, KnowledgeJobRecord>();
+    for (const status of statuses) {
+      const [rows] = await db.query<[KnowledgeJobRecord[]]>(
+        `SELECT * OMIT id FROM knowledge_job WHERE status = $status AND kind = 'retrieval_index'
+         AND cancel_reason != 'project forgotten' AND schema_version IN ['catalog-record-v1', 'capture-index-v1'] AND ($project_id = NONE OR project_id = $project_id)`,
+        { status, project_id: projectId },
+      ).collect();
+      for (const row of rows) {
+        // One pass covers every queued capture of a project.
+        const key = row.schema_version === 'capture-index-v1' ? `${row.project_id}\0capture`
+          : `${row.project_id}\0${row.affected_source_ids.join('\0')}`;
+        const prior = newest.get(key);
+        if (!prior || prior.created_at < row.created_at) newest.set(key, row);
+      }
+    }
+    return [...newest.values()].sort((left, right) => left.created_at < right.created_at ? -1 : 1);
+  }
+
+  // Compact only: the current text of every record and page of the project is indexed now. Waiting jobs are done; failed,
+  // cancelled and outdated ones have nothing left to tell and are deleted. Jobs that name a failed record stay as they are.
+  async settleIndexJobs(projectId: string, sourceSnapshotId: string | undefined, codeReady: boolean, failedRecords: string[]): Promise<{ finished: number; removed: number }> {
+    const db = await this.open(), now = new Date().toISOString(), failed = new Set(failedRecords);
+    const [jobs] = await db.query<[Array<Pick<KnowledgeJobRecord, 'job_id' | 'kind' | 'status' | 'schema_version' | 'source_hash' | 'affected_source_ids'> & { id: RecordId }>]>(
+      `SELECT id, job_id, kind, status, schema_version, source_hash, affected_source_ids FROM knowledge_job
+       WHERE project_id = $project_id AND status != 'done'`, { project_id: projectId },
+    ).collect();
+    const done: RecordId[] = [], removed: RecordId[] = [], finished = new Set<string>();
+    for (const job of jobs) {
+      const record = ['catalog-record-v1', 'capture-index-v1'].includes(job.schema_version), current = job.source_hash === sourceSnapshotId;
+      if (!['rebuild', 'retrieval_index', 'schema_link', 'graph_projection'].includes(job.kind)) continue;
+      if (record ? job.affected_source_ids?.some(id => failed.has(id)) : job.kind === 'rebuild' && current && !codeReady) continue;
+      if (record) finished.add(job.job_id);
+      const waiting = job.status === 'queued' || job.status === 'running';
+      (waiting && (record || (job.kind === 'rebuild' && current)) ? done : removed).push(job.id);
+    }
+    const [receipts] = finished.size ? await db.query<[Array<{ id: RecordId; index_job_id?: string }>]>(
+      "SELECT id, index_job_id FROM operation_receipt WHERE project_id = $project_id AND index_state = 'queued'", { project_id: projectId },
+    ).collect() : [[]];
+    const updates: Array<[RecordId[], string]> = [
+      [done, `UPDATE $ids SET status = 'done', error = NONE, retry_at = NONE, stalled_attempts = 0, revision = (revision ?? 1) + 1, updated_at = $now RETURN NONE`],
+      [receipts.filter(row => row.index_job_id && finished.has(row.index_job_id)).map(row => row.id), `UPDATE $ids SET index_state = 'current' RETURN NONE`],
+      [removed, 'DELETE $ids RETURN NONE'],
+    ];
+    for (const [ids, change] of updates) for (let index = 0; index < ids.length; index += 500) {
+      await db.query(change, { ids: ids.slice(index, index + 500), now }).collect();
+    }
+    return { finished: done.length, removed: removed.length };
   }
 
   async latestKnowledgeJob(
@@ -1663,7 +1876,7 @@ export class ResearchStore {
   ): Promise<KnowledgeJobRecord | undefined> {
     const db = await this.open();
     const [rows] = await db.query<[KnowledgeJobRecord[]]>(
-      `SELECT * OMIT id FROM knowledge_job
+      `SELECT * OMIT id FROM knowledge_job ${exp.legacyLanes() ? '' : 'WITH INDEX job_latest'}
        WHERE project_id = $project_id AND kind = $kind
        ORDER BY updated_at DESC LIMIT 1`,
       { project_id: projectId, kind },
@@ -1775,7 +1988,7 @@ export class ResearchStore {
         const payloadPath = resolve(graphRoot, projection.payload_file);
         if (payloadPath.startsWith(`${graphRoot}${sep}`)) await rm(payloadPath, { force: true });
       }
-      await db.query(
+      if (!exp.stableSearchRows(this.compacted)) await db.query(
         'DELETE graph_search_node WHERE projection_id = $projection_id',
         { projection_id: projection.projection_id },
       ).collect();
@@ -1783,27 +1996,85 @@ export class ResearchStore {
     }
   }
 
-  private async replaceGraphSearchNodes(db: Surreal, projection: GraphProjection): Promise<void> {
-    await db.query(
-      'DELETE graph_search_node WHERE projection_id = $projection_id',
-      { projection_id: projection.projection_id },
-    ).collect();
+  private async replaceGraphSearchNodes(
+    db: Surreal, projection: GraphProjection, stable = exp.stableSearchRows(this.compacted), projectIds = projection.project_ids,
+  ): Promise<void> {
+    if (this.wordsInMemory) return;
+    const included = new Set(projectIds);
+    if (!stable) {
+      await db.query(
+        'DELETE graph_search_node WHERE projection_id = $projection_id',
+        { projection_id: projection.projection_id },
+      ).collect();
+    }
+    const currentRevisions = exp.currentRevisionsOnly()
+      ? new Set(projection.edges.filter(edge => edge.type === 'CURRENT_REVISION').map(edge => edge.target))
+      : undefined;
     const rows = projection.nodes.filter((node) => (
-      node.project_id !== 'shared' && GRAPH_SEARCH_KINDS.has(node.kind)
-    )).map((node) => ({
-      id: new RecordId('graph_search_node', createHash('sha256')
-        .update(`${projection.projection_id}\0${node.node_id}`).digest('hex')),
-      projection_id: projection.projection_id,
-      project_id: node.project_id,
-      node_id: node.node_id,
-      kind: node.kind,
-      index_version: 'catalog-v2',
-      text: `${node.label}\n${node.text?.slice(0, 2_000) ?? ''}\n${node.source_id ?? ''}`,
-    }));
-    for (let index = 0; index < rows.length; index += 1_000) {
-      await db.insert(new Table('graph_search_node'), rows.slice(index, index + 1_000));
+      node.project_id !== 'shared' && included.has(node.project_id) && (GRAPH_SEARCH_KINDS.has(node.kind) || (node as { searchable?: boolean }).searchable === true)
+      && (!currentRevisions || !node.revision_id || currentRevisions.has(node.node_id))
+    )).map((node) => {
+      const text = exp.cleanSearchText()
+        ? cleanIndexText(`${node.label}\n${node.text?.slice(0, 2_000) ?? ''}`)
+        : `${node.label}\n${node.text?.slice(0, 2_000) ?? ''}\n${node.source_id ?? ''}`;
+      const key = stable ? `${node.project_id}\0${node.node_id}` : `${projection.projection_id}\0${node.node_id}`;
+      return {
+        id: new RecordId('graph_search_node', createHash('sha256').update(key).digest('hex')),
+        projection_id: projection.projection_id,
+        project_id: node.project_id,
+        node_id: node.node_id,
+        kind: node.kind,
+        index_version: 'catalog-v2',
+        text,
+        ...(stable ? { text_hash: createHash('sha256').update(`${node.kind}\0${text}`).digest('hex') } : {}),
+      };
+    });
+    let pending = rows;
+    if (stable) {
+      const [existing] = await db.query<[Array<{ id: RecordId; text_hash?: string }>]>(
+        `SELECT id, text_hash FROM graph_search_node WHERE ${projectIds.map((_, n) => `project_id = $p${n}`).join(' OR ') || 'false'}`,
+        Object.fromEntries(projectIds.map((id, n) => [`p${n}`, id])),
+      ).collect();
+      const previous = new Map(existing.map(row => [String(row.id.id), row.text_hash]));
+      const wanted = new Set(rows.map(row => String(row.id.id)));
+      pending = rows.filter(row => previous.get(String(row.id.id)) !== row.text_hash);
+      const stale = [
+        ...existing.filter(row => !wanted.has(String(row.id.id))).map(row => row.id),
+        ...pending.filter(row => previous.has(String(row.id.id))).map(row => row.id),
+      ];
+      for (let index = 0; index < stale.length; index += 1_000) {
+        await db.query('DELETE $ids', { ids: stale.slice(index, index + 1_000) }).collect();
+      }
+      this.lastSearchRowWrites = { written: pending.length, deleted: stale.length, total: rows.length };
+    }
+    for (let index = 0; index < pending.length; index += 1_000) {
+      await db.insert(new Table('graph_search_node'), pending.slice(index, index + 1_000));
     }
   }
+
+  // Compact only: old graphs can be built again from the records, so only the graph in use of every project stays.
+  async dropOldGraphs(): Promise<number> {
+    const db = await this.open();
+    const [active, graphs] = await db.query<[string[], Array<{ id: RecordId; projection_id: string; payload_file?: string }>]>(
+      `SELECT VALUE active_graph_projection_id FROM project WHERE active_graph_projection_id != NONE;
+       SELECT id, projection_id, payload_file FROM graph_projection`,
+    ).collect();
+    const old = graphs.filter(row => !active.includes(row.projection_id));
+    if (old.length) await db.query('DELETE $ids RETURN NONE', { ids: old.map(row => row.id) }).collect();
+    for (const row of old) if (row.payload_file) await rm(resolve(this.root, 'graphs', row.payload_file), { force: true });
+    return old.length;
+  }
+
+  async archivedJobSources(job: KnowledgeJobRecord): Promise<string[]> {
+    const name = job.affected_sources_archive;
+    if (!name) return job.affected_source_ids;
+    if (this.jobArchive?.name !== name) this.jobArchive = { name, sources: readJobSourceArchive(this.root, name) };
+    const sources = (await this.jobArchive.sources)(job.job_id);
+    if (!sources) throw new Error(`job source archive ${name} has no entry for ${job.job_id}`);
+    return sources;
+  }
+
+  lastSearchRowWrites?: { written: number; deleted: number; total: number };
 
   private async readGraphPayload(
     db: Surreal,
@@ -1961,7 +2232,10 @@ export class ResearchStore {
     const projectionIds = [...new Set(active.values())];
     if (!projectionIds.length) return [];
     const ranked = new Map<string, GraphSearchSeed>();
-    for (const query of queries) {
+    const stable = exp.stableSearchRows(this.compacted);
+    for (const rawQuery of queries) {
+      const query = exp.cleanSearchText() ? cleanIndexText(rawQuery) : rawQuery;
+      if (!query) continue;
       const [rows] = await db.query<[Array<{
         projection_id: string;
         project_id: string;
@@ -1970,12 +2244,13 @@ export class ResearchStore {
       }>]>(
         `SELECT projection_id, project_id, node_id, search::score(0) AS score
          FROM graph_search_node
-         WHERE project_id IN $project_ids AND projection_id IN $projection_ids
-           AND text @0@ $query
+         WHERE project_id IN $project_ids ${stable ? '' : 'AND projection_id IN $projection_ids'}
+           AND text ${exp.ftMatch('graph')} $query
          ORDER BY score DESC LIMIT $limit`,
         { project_ids: projectIds, projection_ids: projectionIds, query, limit },
       ).collect();
       rows.forEach((row, index) => {
+        if (stable) row.projection_id = active.get(row.project_id) ?? row.projection_id;
         if (active.get(row.project_id) !== row.projection_id) return;
         const key = `${row.projection_id}\0${row.node_id}`;
         const contribution = 1 / (60 + index + 1);
@@ -1985,6 +2260,15 @@ export class ResearchStore {
     }
     return [...ranked.values()].sort((a, b) => b.score - a.score || a.node_id.localeCompare(b.node_id))
       .slice(0, limit);
+  }
+
+  async documentVectors(projectId: string): Promise<Array<{ source_id: string; embedding: number[] }>> {
+    const db = await this.open();
+    const [rows] = await db.query<[Array<{ source_id: string; embedding: number[] }>]>(
+      "SELECT source_id, embedding FROM retrieval_vector WHERE project_id = $project_id AND source_family = 'document'",
+      { project_id: projectId },
+    ).collect();
+    return rows;
   }
 
   async ensureGraphSearchIndexes(projectIds: string[]): Promise<number> {
@@ -2001,7 +2285,10 @@ export class ResearchStore {
     let indexed = 0;
     for (const projectionId of projectionIds) {
       const [counts] = await db.query<[Array<{ count: number }>]>(
-          "SELECT count() AS count FROM graph_search_node WHERE projection_id = $projection_id AND index_version = 'catalog-v2' GROUP ALL",
+        exp.stableSearchRows(this.compacted)
+          ? `SELECT count() AS count FROM graph_search_node WHERE project_id IN (SELECT VALUE project_id FROM project
+             WHERE active_graph_projection_id = $projection_id) GROUP ALL`
+          : "SELECT count() AS count FROM graph_search_node WHERE projection_id = $projection_id AND index_version = 'catalog-v2' GROUP ALL",
         { projection_id: projectionId },
       ).collect();
       if (Number(counts[0]?.count ?? 0) > 0) continue;
@@ -2105,23 +2392,84 @@ export class ResearchStore {
     }
     await db.update(new RecordId('project', projectId)).merge({
       active_code_snapshot_id: snapshotId,
+      code_prune_pending: true,
       updated_at: new Date().toISOString(),
     });
   }
 
-  async pruneCodeStructure(projectId: string, activeSnapshotId: string): Promise<void> {
+  async replaceFunctionCards(projectId: string, snapshotId: string, cards: FunctionCard[]): Promise<void> {
     const db = await this.open();
-    for (const table of ['code_relation', 'code_symbol']) {
-      while (true) {
-        const [ids] = await db.query<[RecordId[]]>(
-          `SELECT VALUE id FROM ${table}
-           WHERE project_id = $project_id AND snapshot_id != $snapshot_id LIMIT 1000`,
-          { project_id: projectId, snapshot_id: activeSnapshotId },
-        ).collect();
-        if (!ids.length) break;
-        await db.query(`DELETE ${table} WHERE id IN $ids`, { ids }).collect();
+    for (let index = 0; index < cards.length; index += 500) {
+      await db.insert<Record<string, unknown>>(new Table('code_card'), cards.slice(index, index + 500).map((card) => ({
+        id: new RecordId('code_card', `${snapshotId}_${card.entry_id}_${card.start_line}_${card.name}`.slice(0, 400)),
+        ...card, project_id: projectId, snapshot_id: snapshotId,
+      }))).ignore();
+    }
+  }
+
+  async completeFunctionCards(projectId: string, snapshotId: string): Promise<void> {
+    const db = await this.open();
+    await db.update(new RecordId('project', projectId)).merge({ function_cards_snapshot_id: snapshotId });
+  }
+
+  async listFunctionCards(projectId: string): Promise<{ snapshot_id: string; cards: FunctionCard[] } | undefined> {
+    const db = await this.open();
+    const snapshotId = (await this.getProject(projectId))?.function_cards_snapshot_id;
+    if (!snapshotId) return undefined;
+    const [cards] = await db.query<[FunctionCard[]]>(
+      'SELECT entry_id, path, name, start_line, end_line, span_start, span_end, content_hash, clone, text FROM code_card WHERE project_id = $project_id AND snapshot_id = $snapshot_id',
+      { project_id: projectId, snapshot_id: snapshotId },
+    ).collect();
+    cards.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : left.start_line - right.start_line);
+    return { snapshot_id: snapshotId, cards };
+  }
+
+  // Word matching of a project's documents.
+  async searchDocumentWords(projectId: string, words: string[][], limit: number, scope?: RetrievalScope): Promise<LocalSearchHit[]> {
+    if (!words.length) return [];
+    const best = await this.searchIndexes.searchDocuments(projectId, words, limit, scope && new Set(scope.document_ids));
+    if (!best.length) return [];
+    const [bodies] = await (await this.open()).query<[Array<{ document_id: string; chunk_index: number; title: string; url: string; content_hash?: string }>]>(
+      'SELECT document_id, chunk_index, title, url, content_hash FROM $ids WHERE id != NONE', { ids: best.map(row => new RecordId('chunk', row.id)) },
+    ).collect();
+    const scores = new Map(best.map(row => [row.document_id, row.score]));
+    return await this.hydrateRetrieval(bodies.map(row => ({
+      item_id: `document:${row.document_id}:${row.chunk_index}`, project_id: projectId, source_id: row.document_id,
+      content_hash: row.content_hash ?? '', title: row.title, url: row.url, score: scores.get(row.document_id)!, source_family: 'document' as const,
+    })).sort((left, right) => right.score - left.score || (left.source_id < right.source_id ? -1 : 1)), 'bm25');
+  }
+
+  // The last complete set of function texts: it stays readable while the texts of a newer snapshot are being written.
+  async searchFunctionCards(projectId: string, words: string[][], limit: number, scope?: RetrievalScope): Promise<LocalSearchHit[]> {
+    const snapshot = (await this.getProject(projectId))?.function_cards_snapshot_id;
+    if (!snapshot || !words.length) return [];
+    const cards = await this.searchIndexes.searchFunctions(projectId, snapshot, words, limit,
+      async () => (await this.listFunctionCards(projectId))?.cards ?? [], scope && new Set(scope.source_ids));
+    const names = new Map(cards.map(card => [card.entry_id, card.name]));
+    const hits = await this.hydrateRetrieval(cards.map(card => ({
+      item_id: `function:${card.entry_id}:${card.start_line}`, project_id: projectId, source_family: 'code' as const, source_id: card.entry_id,
+      title: card.path, url: `surf://projects/${projectId}/files/${card.entry_id}`, content_hash: card.content_hash ?? '',
+      span_start: card.span_start, span_end: card.span_end, score: card.score,
+    })), 'bm25');
+    return hits.map(hit => names.get(hit.record_id!) === 'file' ? hit : { ...hit, title: `${hit.title} :: ${names.get(hit.record_id!)}` });
+  }
+
+  // The project keeps `code_prune_pending` until every row of older snapshots is gone, so an interrupted run continues later.
+  async pruneCodeStructure(projectId: string, activeSnapshotId: string, stop: () => boolean = () => false): Promise<boolean> {
+    const db = await this.open();
+    for (const table of ['code_card', 'code_relation', 'code_symbol']) {
+      if (stop()) return false;
+      const [ids] = await db.query<[RecordId[]]>(
+        `SELECT VALUE id FROM ${table} WHERE project_id = $project_id AND snapshot_id != $snapshot_id`,
+        { project_id: projectId, snapshot_id: activeSnapshotId },
+      ).collect();
+      for (let index = 0; index < ids.length; index += 1_000) {
+        if (stop()) return false;
+        await db.query('DELETE $ids RETURN NONE', { ids: ids.slice(index, index + 1_000) }).collect();
       }
     }
+    await db.update(new RecordId('project', projectId)).merge({ code_prune_pending: false });
+    return true;
   }
 
   async listCodeSymbols(projectId: string): Promise<CodeSymbolRecord[]> {
@@ -2167,6 +2515,7 @@ export class ResearchStore {
       state: existing?.state === 'lexical_active' ? 'lexical_active' : data.state,
       added_at: existing?.added_at ?? data.added_at,
     });
+    this.searchIndexes.documentTextChanged(String(data.project_id));
   }
 
   async replaceDocumentChunks(
@@ -2190,10 +2539,21 @@ export class ResearchStore {
     chunks: Array<Record<string, unknown> & { chunk_id: string }>,
   ): Promise<void> {
     const db = await this.open();
-    for (const chunk of chunks) {
-      const { chunk_id, ...data } = chunk;
-      await db.upsert(new RecordId('chunk', chunk_id)).content(data);
+    for (let index = 0; index < chunks.length; index += 50) {
+      const rows = chunks.slice(index, index + 50).map(({ chunk_id, ...data }) => ({ id: new RecordId('chunk', chunk_id), data }));
+      await db.query(UPSERT_ROWS, { rows }).collect();
     }
+  }
+
+  // The text version and record revision that search currently uses for a catalog document.
+  async indexedCatalogVersion(projectId: string, documentId: string): Promise<{ chunk_set_id?: string; revision_id?: string } | undefined> {
+    const db = await this.open();
+    const [membership, document] = await Promise.all([
+      db.select<Record<string, unknown>>(new RecordId('project_document', `${projectId}_${documentId}`)),
+      db.select<Record<string, unknown>>(new RecordId('document', documentId)),
+    ]);
+    if (membership?.state !== 'lexical_active' || !document) return undefined;
+    return { chunk_set_id: membership.active_chunk_set_id as string | undefined, revision_id: document.catalog_revision_id as string | undefined };
   }
 
   async publishDocumentChunkSet(
@@ -2220,6 +2580,7 @@ export class ResearchStore {
       });
       // Other projects and in-flight captures can still own older or staged sets.
     });
+    this.searchIndexes.documentTextChanged(membership.project_id);
   }
 
   private exactRows(item: RetrievalIndexItem): Array<Record<string, unknown> & { id: RecordId }> {
@@ -2247,8 +2608,7 @@ export class ResearchStore {
   ): Record<string, unknown> & { id: RecordId } {
     validateEmbeddingBatch([embedding], 1);
     return {
-      id: new RecordId('retrieval_vector', createHash('sha256')
-        .update(`${item.project_id}\0${item.item_id}`).digest('hex')),
+      id: vectorId(item.project_id, item.item_id),
       item_id: item.item_id,
       project_id: item.project_id,
       source_family: item.source_family,
@@ -2355,6 +2715,8 @@ export class ResearchStore {
     };
   }
 
+  // Writes an index change in bounded transactions. Each item is written whole, so readers see its old or its new state, and
+  // an interrupted run leaves a smaller change for the next one. `onBatch` returns true to stop; the result is then false.
   async commitRetrievalGeneration(
     projectId: string,
     sourceFamily: 'document' | 'code',
@@ -2363,33 +2725,47 @@ export class ResearchStore {
     vectorUpdates: Array<{ item: RetrievalIndexItem; embedding: number[] }> = [],
     embeddingModel?: string,
     pruneVectorItemIds: string[] = [],
-  ): Promise<void> {
+    onBatch?: (done: number, total: number) => Promise<boolean>,
+  ): Promise<boolean> {
     if (vectorUpdates.length && !embeddingModel) throw new Error('embedding model is required for vector updates');
     const db = await this.open();
     const previous = new Map(plan.previous_items.map((item) => [item.item_id, item]));
     const updates = new Map(vectorUpdates.map((entry) => [entry.item.item_id, entry]));
-    await this.transaction(db, async (tx) => {
-      for (const item of plan.changed_items) {
-        const prior = previous.get(item.item_id);
-        for (const term of prior?.exact_terms ?? []) {
-          await tx.delete(new RecordId('retrieval_exact', createHash('sha256')
-            .update(`${projectId}\0${item.item_id}\0${term}`).digest('hex')));
-        }
-        for (const { id, ...row } of this.exactRows(item)) await tx.upsert(id).content(row);
+    const changed = new Set(plan.changed_items.map((item) => item.item_id));
+    const exactId = (itemId: string, term: string) => new RecordId('retrieval_exact', createHash('sha256')
+      .update(`${projectId}\0${itemId}\0${term}`).digest('hex'));
+    const itemRowId = (itemId: string) => catalogRecordId('retrieval_item', `${projectId}\0${itemId}`);
+    const embeddingHash = (embedding: number[]) => createHash('sha256')
+      .update(Buffer.from(new Float32Array(embedding).buffer)).digest('hex');
+    // Items whose text is unchanged but whose stored vector is missing or belongs to another model.
+    const vectorOnly = vectorUpdates.filter(({ item }) => !changed.has(item.item_id));
+    const total = plan.changed_items.length + vectorOnly.length + plan.removed_items.length + pruneVectorItemIds.length;
+    let done = 0;
+    const step = async (count: number): Promise<boolean> => {
+      done += count;
+      return await onBatch?.(done, total) === true;
+    };
 
+    for (const batch of boundedBatches(plan.changed_items, 200, (item) => item.exact_terms.length
+      + (previous.get(item.item_id)?.exact_terms.length ?? 0), 2_000)) {
+      const removedExact: RecordId[] = [], exact: UpsertRow[] = [], itemRows: UpsertRow[] = [];
+      const vectors: UpsertRow[] = [], relabeled: typeof vectors = [], removedVectors: RecordId[] = [];
+      for (const item of batch) {
+        const prior = previous.get(item.item_id);
+        const rows = this.exactRows(item);
+        const kept = new Set(item.exact_terms);
+        removedExact.push(...(prior?.exact_terms ?? []).filter((term) => !kept.has(term)).map((term) => exactId(item.item_id, term)));
+        exact.push(...rows.map(({ id, ...data }) => ({ id, data })));
         const textHash = createHash('sha256').update(item.text).digest('hex');
         const vectorUpdate = updates.get(item.item_id);
         const reuseEmbedding = !vectorUpdate && prior?.text_hash === textHash && prior.embedding_model;
-        let embeddingHash: string | undefined;
+        let hash: string | undefined;
         if (vectorUpdate && embeddingModel) {
-          const { id, ...row } = this.vectorRow(item, embeddingModel, vectorUpdate.embedding);
-          await tx.upsert(id).content(row);
-          embeddingHash = createHash('sha256')
-            .update(Buffer.from(new Float32Array(vectorUpdate.embedding).buffer)).digest('hex');
+          const { id, ...data } = this.vectorRow(item, embeddingModel, vectorUpdate.embedding);
+          vectors.push({ id, data });
+          hash = embeddingHash(vectorUpdate.embedding);
         } else if (reuseEmbedding) {
-          const vectorId = new RecordId('retrieval_vector', createHash('sha256')
-            .update(`${projectId}\0${item.item_id}`).digest('hex'));
-          await tx.update(vectorId).merge({
+          relabeled.push({ id: vectorId(projectId, item.item_id), data: {
             source_id: item.source_id,
             title: item.title,
             url: item.url,
@@ -2397,14 +2773,10 @@ export class ResearchStore {
             span_start: item.span_start,
             span_end: item.span_end,
             role: item.role,
-          });
-          embeddingHash = prior.embedding_hash;
-        } else if (prior?.embedding_model) {
-          await tx.delete(new RecordId('retrieval_vector', createHash('sha256')
-            .update(`${projectId}\0${item.item_id}`).digest('hex')));
-        }
-
-        await tx.upsert(catalogRecordId('retrieval_item', `${projectId}\0${item.item_id}`)).content({
+          } });
+          hash = prior.embedding_hash;
+        } else if (prior?.embedding_model) removedVectors.push(vectorId(projectId, item.item_id));
+        itemRows.push({ id: itemRowId(item.item_id), data: {
           item_id: item.item_id,
           project_id: projectId,
           source_family: sourceFamily,
@@ -2419,41 +2791,74 @@ export class ResearchStore {
           role: item.role,
           ...((vectorUpdate && embeddingModel) || reuseEmbedding ? {
             embedding_model: vectorUpdate ? embeddingModel : prior?.embedding_model,
-            embedding_hash: embeddingHash,
+            embedding_hash: hash,
           } : {}),
           generation,
-        });
+        } });
       }
-      for (const row of plan.removed_items) {
-        for (const term of row.exact_terms) {
-          await tx.delete(new RecordId('retrieval_exact', createHash('sha256')
-            .update(`${projectId}\0${row.item_id}\0${term}`).digest('hex')));
-        }
-        await tx.delete(catalogRecordId('retrieval_item', `${projectId}\0${row.item_id}`));
-        await tx.delete(new RecordId('retrieval_vector', createHash('sha256')
-          .update(`${projectId}\0${row.item_id}`).digest('hex')));
-      }
-      for (const itemId of pruneVectorItemIds) {
-        await tx.delete(new RecordId('retrieval_vector', createHash('sha256')
-          .update(`${projectId}\0${itemId}`).digest('hex')));
-        await tx.update(catalogRecordId('retrieval_item', `${projectId}\0${itemId}`)).merge({
-          embedding_model: null,
-          embedding_hash: null,
-        });
-      }
-      await tx.upsert(catalogRecordId('retrieval_generation', `${projectId}\0${sourceFamily}`)).content({
-        project_id: projectId,
-        source_family: sourceFamily,
-        generation,
-        counts: {
-          inserted: plan.inserted,
-          updated: plan.updated,
-          removed: plan.removed,
-          unchanged: plan.unchanged,
-        },
-        published_at: new Date().toISOString(),
+      await this.transaction(db, async (tx) => {
+        const removed = [...removedExact, ...removedVectors];
+        if (removed.length) await tx.query('DELETE $ids RETURN NONE', { ids: removed }).collect();
+        await tx.query(UPSERT_ROWS, { rows: [...exact, ...itemRows, ...vectors] }).collect();
+        if (relabeled.length) await tx.query('FOR $row IN $rows { UPDATE $row.id MERGE $row.data RETURN NONE }', { rows: relabeled }).collect();
       });
+      if (await step(batch.length)) return false;
+    }
+    for (let index = 0; index < vectorOnly.length; index += 200) {
+      const batch = vectorOnly.slice(index, index + 200);
+      const vectors = batch.map(({ item, embedding }) => {
+        const { id, ...data } = this.vectorRow(item, embeddingModel!, embedding);
+        return { id, data };
+      });
+      const labels = batch.map(({ item, embedding }) => ({ id: itemRowId(item.item_id),
+        data: { embedding_model: embeddingModel, embedding_hash: embeddingHash(embedding) } }));
+      await this.transaction(db, async (tx) => {
+        await tx.query(UPSERT_ROWS, { rows: vectors }).collect();
+        await tx.query('FOR $row IN $rows { UPDATE $row.id MERGE $row.data RETURN NONE }', { rows: labels }).collect();
+      });
+      if (await step(batch.length)) return false;
+    }
+    for (const batch of boundedBatches(plan.removed_items, 500, (row) => row.exact_terms.length, 5_000)) {
+      await db.query('DELETE $ids RETURN NONE', { ids: batch.flatMap((row) => [
+        ...row.exact_terms.map((term) => exactId(row.item_id, term)), itemRowId(row.item_id), vectorId(projectId, row.item_id)]) }).collect();
+      if (await step(batch.length)) return false;
+    }
+    for (let index = 0; index < pruneVectorItemIds.length; index += 500) {
+      const batch = pruneVectorItemIds.slice(index, index + 500);
+      await db.query('BEGIN; DELETE $vectors RETURN NONE; UPDATE $items MERGE { embedding_model: NULL, embedding_hash: NULL } RETURN NONE; COMMIT;',
+        { vectors: batch.map((itemId) => vectorId(projectId, itemId)), items: batch.map(itemRowId) }).collect();
+      if (await step(batch.length)) return false;
+    }
+    await this.publishRetrievalGeneration(projectId, sourceFamily, generation, {
+      inserted: plan.inserted,
+      updated: plan.updated,
+      removed: plan.removed,
+      unchanged: plan.unchanged,
     });
+    return true;
+  }
+
+  // Stored vectors of these items whose text is still the same.
+  async storedVectors(projectId: string, embeddingModel: string, items: RetrievalIndexItem[]): Promise<Map<string, number[]>> {
+    const db = await this.open(), hashes = new Map(items.map((item) => [item.item_id, item.content_hash])), found = new Map<string, number[]>();
+    for (let index = 0; index < items.length; index += 500) {
+      const [rows] = await db.query<[Array<{ item_id: string; content_hash: string; embedding_model: string; embedding: number[] }>]>(
+        'SELECT item_id, content_hash, embedding_model, embedding FROM $ids WHERE id != NONE',
+        { ids: items.slice(index, index + 500).map((item) => vectorId(projectId, item.item_id)) },
+      ).collect();
+      for (const row of rows) if (row.embedding_model === embeddingModel && row.content_hash === hashes.get(row.item_id)) found.set(row.item_id, row.embedding);
+    }
+    return found;
+  }
+
+  // Compact only: vectors of documents that are not in the index any more.
+  async dropLostVectors(projectId: string): Promise<number> {
+    const known = new Set((await this.listRetrievalItemStates(projectId, 'document')).map((row) => row.item_id));
+    const lost = (await this.listVectorItemIds(projectId, 'document')).filter((id) => !known.has(id)), db = await this.open();
+    for (let index = 0; index < lost.length; index += 500) {
+      await db.query('DELETE $ids RETURN NONE', { ids: lost.slice(index, index + 500).map((id) => vectorId(projectId, id)) }).collect();
+    }
+    return lost.length;
   }
 
   async listVectorItemIds(
@@ -2527,9 +2932,8 @@ export class ResearchStore {
     const rows: Array<{ cache_key: string; embedding: number[] }> = [];
     for (let index = 0; index < cacheKeys.length; index += 500) {
       const [batch] = await db.query<[Array<{ cache_key: string; embedding: number[] }>]>(
-        'SELECT cache_key, embedding FROM $cache_records WHERE cache_key IN $cache_keys',
-        { cache_keys: cacheKeys.slice(index, index + 500),
-          cache_records: cacheKeys.slice(index, index + 500).map(key => new RecordId('embedding_cache', key)) },
+        'SELECT cache_key, embedding FROM $cache_records WHERE id != NONE',
+        { cache_records: cacheKeys.slice(index, index + 500).map(key => new RecordId('embedding_cache', key)) },
       ).collect();
       rows.push(...batch);
     }
@@ -2902,12 +3306,12 @@ export class ResearchStore {
       source_map: mapId ? readDocumentSourceMap(await this.getDocumentSourceMap(mapId), text) : undefined };
   }
 
-  async listCodeSourceEntries(projectId: string): Promise<CodeSourceManifestEntry[]> {
+  async listCodeSourceEntries(projectId: string, code = true): Promise<CodeSourceManifestEntry[]> {
     const db = await this.open();
     const [entries] = await db.query<[CodeSourceManifestEntry[]]>(
       `SELECT entry_id, path, root, tracked, size, content_hash FROM project_source_entry
        WHERE project_id = $project_id AND active = true AND searchable = true
-         AND kind = 'source' AND content_hash != NONE`,
+         AND kind ${code ? '=' : '!='} 'source' AND content_hash != NONE`,
       { project_id: projectId },
     ).collect();
     const vendor = /(^|\/)(?:vendor|vendors|third_party|third-party|external|node_modules|llama[^/]*src)(\/|$)/i;
@@ -2929,17 +3333,9 @@ export class ResearchStore {
     text: string;
     root: string;
     tracked: boolean;
+    content_hash: string;
   }>> {
-    const db = await this.open();
-    const hashes = [...new Set(entries.map((entry) => entry.content_hash))];
-    const bodies: Array<{ content_hash: string; text: string }> = [];
-    for (let index = 0; index < hashes.length; index += 500) {
-      const [batch] = await db.query<[Array<{ content_hash: string; text: string }>]>(
-        `SELECT content_hash, text FROM source_body WHERE content_hash IN $hashes`,
-        { hashes: hashes.slice(index, index + 500) },
-      ).collect();
-      bodies.push(...batch);
-    }
+    const bodies = await this.fetchSourceBodies([...new Set(entries.map((entry) => entry.content_hash))]);
     const texts = new Map(bodies.map((body) => [body.content_hash, body.text]));
     return entries.flatMap((entry) => {
       const text = texts.get(entry.content_hash);
@@ -2949,6 +3345,7 @@ export class ResearchStore {
         text,
         root: entry.root,
         tracked: entry.tracked,
+        content_hash: entry.content_hash,
       }];
     });
   }
@@ -2991,18 +3388,9 @@ export class ResearchStore {
          AND content_hash != NONE ORDER BY root ASC, path ASC`,
       { project_id: projectId },
     ).collect();
-    const hashes = [...new Set(entries.map((entry) => entry.content_hash))];
-    const bodies: Array<{ content_hash: string; text: string }> = [];
-    for (let index = 0; index < hashes.length; index += 500) {
-      const [batch] = await db.query<[Array<{ content_hash: string; text: string }>]>(
-        'SELECT content_hash, text FROM source_body WHERE content_hash IN $hashes',
-        { hashes: hashes.slice(index, index + 500) },
-      ).collect();
-      bodies.push(...batch);
-    }
-    const texts = new Map(bodies.map((body) => [body.content_hash, body.text]));
+    const bodies = await this.readSourceBodies([...new Set(entries.map((entry) => entry.content_hash))]);
     return entries.flatMap((entry) => {
-      const text = texts.get(entry.content_hash);
+      const text = bodies.get(entry.content_hash)?.text;
       return text === undefined ? [] : [{ ...entry, text }];
     });
   }
@@ -3242,6 +3630,8 @@ export class ResearchStore {
       recorded_as_of: params.recorded_as_of, valid_at: params.valid_at }, observed_at: observedAt, source: 'database_aggregate', top_k_used: false };
   }
 
+  // No LIMIT here or in any query that adds conditions to an indexed one: engine 3.0.2 cuts the rows before it checks
+  // the added conditions, unless the query also has ORDER BY.
   async findAssertion(input: {
     projectId: string;
     subject: string;
@@ -3254,7 +3644,7 @@ export class ResearchStore {
       `SELECT * OMIT id FROM assertion
        WHERE project_id = $project_id AND subject = $subject AND predicate = $predicate
          AND object = $object AND value = $value
-         AND status IN ['suggested', 'confirmed'] LIMIT 1`,
+         AND status IN ['suggested', 'confirmed']`,
       {
         project_id: input.projectId,
         subject: input.subject,
@@ -3500,6 +3890,26 @@ export class ResearchStore {
     return await this.hydrateRetrieval(distinct, 'exact');
   }
 
+  // Undefined when the project has no document vector of this model, so the caller can report a model mismatch.
+  private async searchDocumentVectors(
+    projectId: string, embeddingModel: string, embedding: number[], limit: number, scope?: RetrievalScope,
+  ): Promise<LocalSearchHit[] | undefined> {
+    const db = await this.open();
+    const generation = await db.select<{ generation?: string; published_at?: string }>(catalogRecordId('retrieval_generation', `${projectId}\0document`));
+    const top = await this.searchIndexes.searchVectors(projectId, embeddingModel, `${generation?.generation ?? ''}\0${generation?.published_at ?? ''}`,
+      embedding, limit, scope && new Set(scope.document_ids));
+    if (!top) return undefined;
+    const [rows] = await db.query<[Array<Omit<RetrievalReference, 'score'> & { id: RecordId }>]>(
+      `SELECT id, item_id, project_id, source_family, source_id, title, url, content_hash, span_start, span_end, role
+       FROM $ids WHERE id != NONE`, { ids: top.map(({ id }) => new RecordId('retrieval_vector', id)) },
+    ).collect();
+    const found = new Map(rows.map(({ id, ...row }) => [String(id.id), row]));
+    return await this.hydrateRetrieval(top.flatMap(({ id, score }) => {
+      const reference = found.get(id);
+      return reference ? [{ ...reference, score }] : [];
+    }), 'vector');
+  }
+
   async searchProjectVector(
     projectId: string,
     embeddingModel: string,
@@ -3521,7 +3931,13 @@ export class ResearchStore {
       }
     };
     const cappedLimit = Math.min(Math.max(limit, 1), 100);
-    if (this.vectorBackend !== 'exhaustive') {
+    // Code passages in the same list push records out of it; code is found by its words instead.
+    if (this.documentVectorsOnly) {
+      const found = await this.searchDocumentVectors(projectId, embeddingModel, embedding, cappedLimit, scope);
+      if (!found) await assertFingerprint();
+      return found ?? [];
+    }
+    if (this.vectorBackend !== 'exhaustive' && !scope) {
       const [scope] = await db.query<[Array<Omit<RetrievalReference, 'score'> & { embedding: number[] }>]>(
         `SELECT item_id, project_id, source_family, source_id, title, url, content_hash,
            span_start, span_end, role, embedding FROM retrieval_vector
@@ -3592,9 +4008,34 @@ export class ResearchStore {
         && candidate.source_id === row.source_id
       )) === index).slice(0, queryLimit);
     };
+    // A project filter inside the kNN operator is slow. Search all projects wider and filter here: the nearest
+    // distinct sources are the same whenever the wider search already holds enough of them.
+    const queryWide = async (): Promise<KnnRow[] | undefined> => {
+      for (const k of exp.legacyLanes() ? [] : WIDE_KNN) {
+        const [near] = await db.query<[Array<KnnRow & { embedding_model: string }>]>(
+          `SELECT item_id, project_id, source_family, source_id, title, url, content_hash,
+             span_start, span_end, role, embedding_model,
+             vector::distance::knn() AS distance
+           FROM retrieval_vector
+           WHERE embedding <|${k}, ${Math.max(HNSW_SEARCH_EF, k)}|> $embedding`,
+          { embedding },
+        ).collect();
+        const seen = new Set<string>(), distinct: KnnRow[] = [];
+        for (const { embedding_model: model, ...row } of near
+          .filter((row) => row.project_id === projectId && row.embedding_model === embeddingModel)
+          .sort((left, right) => stableVectorScore(left.distance) - stableVectorScore(right.distance)
+            || left.item_id.localeCompare(right.item_id))) {
+          const key = `${row.source_family}\0${row.source_id}`;
+          if (!seen.has(key)) { seen.add(key); distinct.push(row); }
+        }
+        if (distinct.length >= cappedLimit) return distinct.slice(0, cappedLimit);
+      }
+      return undefined;
+    };
+    const wide = await queryWide();
     const pageLimit = Math.min(cappedLimit, 10);
-    const pageRows = await queryKnn(pageLimit);
-    const expandedRows = cappedLimit > pageLimit ? await queryKnn(cappedLimit) : [];
+    const pageRows = wide ?? await queryKnn(pageLimit);
+    const expandedRows = !wide && cappedLimit > pageLimit ? await queryKnn(cappedLimit) : [];
     const rows = [...pageRows, ...expandedRows].filter((row, index, values) => values.findIndex((candidate) => (
       candidate.project_id === row.project_id
       && candidate.source_family === row.source_family
@@ -3611,7 +4052,7 @@ export class ResearchStore {
     const db = await this.open();
     const [rows] = await db.query<[Array<{ content_hash: string; score: number }>]>(
       `SELECT content_hash, search::score(0) AS score
-       FROM source_body WHERE text @0@ $query AND ($unscoped OR content_hash IN $hashes)
+       FROM source_body WHERE text ${exp.ftMatch()} $query AND ($unscoped OR content_hash IN $hashes)
        ORDER BY score DESC, content_hash ASC LIMIT $limit`,
       { query, limit: Math.min(Math.max(limit * 20, 100), 500), unscoped: !scope, hashes: scope?.content_hashes ?? [] },
     ).collect();
@@ -3631,14 +4072,26 @@ export class ResearchStore {
     const rows = await (preparedRanks ? preparedRanks() : this.searchSourceRanks(query, limit, scope));
     if (!rows.length) return [];
     const hashes = rows.map((row) => row.content_hash);
-    const [entries] = await db.query<[Array<{
+    type SourceEntry = {
       entry_id: string;
       root: string;
       path: string;
       content_hash: string;
       role?: ProjectDocumentRole;
       source_map_id?: string;
-    }>]>(
+    };
+    // One equality lookup per hash uses source_entry_hash; an IN list scans every entry of the project.
+    const lookup = async (): Promise<[SourceEntry[]]> => {
+      const [groups] = await db.query<[Array<Array<SourceEntry & { project_id: string; active?: boolean; searchable?: boolean }>>]>(
+        `RETURN $hashes.map(|$hash| (SELECT entry_id, root, path, content_hash, role, source_map_id, project_id, active, searchable
+           FROM project_source_entry WHERE content_hash = $hash))`,
+        { hashes },
+      ).collect();
+      return [groups.flat()
+        .filter((entry) => entry.project_id === projectId && entry.active === true && entry.searchable === true)
+        .sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0))];
+    };
+    const [entries] = !scope && !exp.legacyLanes() ? await lookup() : await db.query<[SourceEntry[]]>(
       `SELECT entry_id, root, path, content_hash, role, source_map_id FROM project_source_entry
        WHERE project_id = $project_id
          AND active = true AND searchable = true AND content_hash IN $hashes
@@ -3685,6 +4138,9 @@ export class ResearchStore {
     preparedSourceRanks?: () => ReturnType<ResearchStore['searchSourceRanks']>,
     scope?: RetrievalScope,
   ): Promise<LocalSearchHit[]> {
+    // As in the database, a text must hold all words of the query.
+    if (this.wordsInMemory) return fuseByRank(await Promise.all([
+      this.searchDocumentWords(projectId, [[query]], limit, scope), this.searchFunctionCards(projectId, [[query]], limit, scope)]), limit);
     const db = await this.open();
     const project = await this.getProject(projectId);
     const [memberships] = await db.query<[Array<{ document_id: string; active_chunk_set_id?: string }>]>(
@@ -3692,26 +4148,34 @@ export class ResearchStore {
        WHERE project_id = $project_id AND state = 'lexical_active' AND ($unscoped OR document_id IN $document_ids)`,
       { project_id: projectId, unscoped: !scope, document_ids: scope?.document_ids ?? [] },
     ).collect();
-    const [rows] = memberships.length ? await db.query<[Array<{
-      document_id: string;
-      chunk_index: number;
-      title: string;
-      url: string;
-      content_hash?: string;
-      score: number;
-    }>]>(
+    type ChunkHit = { document_id: string; chunk_index: number; title: string; url: string; content_hash?: string; chunk_set_id?: string; score: number };
+    const chunkLimit = Math.min(100, limit * 4);
+    const byteOrder = (left: string, right: string) => (left < right ? -1 : left > right ? 1 : 0);
+    // Membership filtering in SurrealQL scans the id list per match; filtering the matches here returns the same rows far faster.
+    const [rows] = !memberships.length ? [[] as ChunkHit[]] : exp.legacyLanes() ? await db.query<[ChunkHit[]]>(
       `SELECT document_id, chunk_index, title, url, content_hash, search::score(0) AS score
        FROM chunk
-       WHERE text @0@ $query
+       WHERE text ${exp.ftMatch()} $query
          AND document_id IN $document_ids
          AND chunk_set_id = $active_memberships[document_id].active_chunk_set_id
        ORDER BY score DESC, document_id ASC, chunk_index ASC LIMIT $chunk_limit`,
       {
-        query, chunk_limit: Math.min(100, limit * 4),
+        query, chunk_limit: chunkLimit,
         document_ids: memberships.map((row) => row.document_id),
         active_memberships: Object.fromEntries(memberships.map((row) => [row.document_id, row])),
       },
-    ).collect() : [[]];
+    ).collect() : await (async () => {
+      const active = new Map(memberships.map((row) => [row.document_id, row.active_chunk_set_id]));
+      const [matches] = await db.query<[ChunkHit[]]>(
+        `SELECT document_id, chunk_index, title, url, content_hash, chunk_set_id, search::score(0) AS score
+         FROM chunk WHERE text ${exp.ftMatch()} $query`,
+        { query },
+      ).collect();
+      return [matches.filter((row) => active.has(row.document_id) && active.get(row.document_id) === row.chunk_set_id)
+        .sort((left, right) => Number(right.score) - Number(left.score)
+          || byteOrder(left.document_id, right.document_id) || left.chunk_index - right.chunk_index)
+        .slice(0, chunkLimit)] as [ChunkHit[]];
+    })();
     const documentReferences = rows.filter((row, index) => (
       rows.findIndex((candidate) => candidate.document_id === row.document_id) === index
     )).map((row) => ({
@@ -3731,11 +4195,87 @@ export class ResearchStore {
       preparedSourceRanks,
       scope,
     );
-    const fused = [...documents.map((row, index) => ({ row, score: 1 / (60 + index + 1) })),
-      ...sources.map((row, index) => ({ row, score: 1 / (60 + index + 1) }))];
-    return fused.sort((a, b) => b.score - a.score || a.row.title.localeCompare(b.row.title))
-      .slice(0, limit)
-      .map(({ row }) => row);
+    return fuseByRank([documents, sources], limit);
+  }
+
+  private readonly pathIndexes = new Map<string, PathIndex>();
+
+  private async pathIndex(projectId: string, snapshotId: string): Promise<PathIndex> {
+    const key = `${projectId}\0${snapshotId}`, known = this.pathIndexes.get(key);
+    if (known) return known;
+    const db = await this.open();
+    const [entries] = await db.query<[Array<{ content_hash: string; path: string; active?: boolean; searchable?: boolean }>]>(
+      'SELECT content_hash, path, active, searchable FROM project_source_entry WHERE project_id = $project_id', { project_id: projectId },
+    ).collect();
+    const usable = entries.filter(entry => entry.active === true && entry.searchable === true);
+    const index = new PathIndex(usable.length, usable);
+    for (const old of this.pathIndexes.keys()) if (old.startsWith(`${projectId}\0`)) this.pathIndexes.delete(old);
+    this.pathIndexes.set(key, index);
+    while (this.pathIndexes.size > 8) this.pathIndexes.delete(this.pathIndexes.keys().next().value!);
+    return index;
+  }
+
+  private async rescoreByPassage(
+    ranks: Array<{ content_hash: string; score: number }>, words: string[][], frequency: number[], top: number,
+  ): Promise<Array<{ content_hash: string; score: number }>> {
+    const head = ranks.slice(0, top);
+    if (!head.length) return ranks;
+    const bodies = await this.readSourceBodies(head.map(row => row.content_hash));
+    const size = Math.max(50_000, ...frequency);
+    const weights = frequency.map(count => Math.log(1 + (size - count + 0.5) / (count + 0.5)));
+    const passages = head.map(row => bestPassage(bodies.get(row.content_hash)?.text ?? '', words, weights));
+    const topScore = head[0].score || 1, topPassage = Math.max(...passages) || 1;
+    return [...head.map((row, index) => ({ ...row, score: 0.3 * row.score / topScore + 0.7 * passages[index] / topPassage }))
+      .sort((left, right) => right.score - left.score || (left.content_hash < right.content_hash ? -1 : 1)), ...ranks.slice(top).map(row => ({ ...row, score: 0 }))];
+  }
+
+  // Partial keyword matching: separate ranked lists for documents, code files and graph records of one project.
+  async searchProjectAnyWords(projectId: string, words: string[][], limit: number, scope?: RetrievalScope): Promise<{
+    documents: LocalSearchHit[]; sources: LocalSearchHit[];
+  }> {
+    if (!words.length) return { documents: [], sources: [] };
+    const db = await this.open();
+    const spellings = [...new Set(words.flat())];
+    const lookup = async <T>(sql: string, params: Record<string, unknown> = {}): Promise<Map<string, T[]>> => new Map(await mapLimited(spellings, 4,
+      async word => [word, (await db.query<[T[]]>(sql, { ...params, word }).collect())[0]] as const));
+    const [memberships] = await db.query<[Array<{ document_id: string; active_chunk_set_id?: string }>]>(
+      "SELECT document_id, active_chunk_set_id FROM project_document WHERE project_id = $project_id AND state = 'lexical_active'",
+      { project_id: projectId },
+    ).collect();
+    const allowed = scope ? new Set(scope.document_ids) : undefined;
+    const active = new Map(memberships.filter(row => !allowed || allowed.has(row.document_id)).map(row => [row.document_id, row.active_chunk_set_id]));
+    const snapshotId = (await this.getProject(projectId))?.active_source_snapshot_id;
+    type ChunkRow = { id: RecordId; document_id: string; chunk_index: number; chunk_set_id?: string; score: number };
+    type SourceRow = [content_hash: string, score: number];
+    const [chunkRows, sourceRows, paths] = await Promise.all([
+      active.size ? lookup<ChunkRow>('SELECT id, document_id, chunk_index, chunk_set_id, search::score(0) AS score FROM chunk WHERE text @0@ $word') : new Map<string, ChunkRow[]>(),
+      snapshotId ? lookup<SourceRow>('SELECT VALUE [record::id(id), search::score(0)] FROM source_body WHERE text @0@ $word') : new Map<string, SourceRow[]>(),
+      snapshotId ? this.pathIndex(projectId, snapshotId) : undefined,
+    ]);
+    const chunks = sumWordScores(words, chunkRows, row => active.has(row.document_id) && active.get(row.document_id) === row.chunk_set_id
+      ? `${row.document_id}\0${row.chunk_index}` : undefined, row => Number(row.score));
+    const best = new Map<string, { id: RecordId; score: number }>();
+    for (const [, { row, score }] of chunks) {
+      if (!best.has(row.document_id)) best.set(row.document_id, { id: row.id, score });
+      if (best.size >= limit) break;
+    }
+    const [bodies] = best.size ? await db.query<[Array<{ document_id: string; chunk_index: number; title: string; url: string; content_hash?: string }>]>(
+      'SELECT document_id, chunk_index, title, url, content_hash FROM $ids WHERE id != NONE', { ids: [...best.values()].map(row => row.id) },
+    ).collect() : [[]];
+    const documents = await this.hydrateRetrieval(bodies.map(row => ({
+      item_id: `document:${row.document_id}:${row.chunk_index}`, project_id: projectId, source_id: row.document_id,
+      content_hash: row.content_hash ?? '', title: row.title, url: row.url, score: best.get(row.document_id)!.score, source_family: 'document' as const,
+    })).sort((left, right) => right.score - left.score || (left.source_id < right.source_id ? -1 : 1)), 'bm25');
+    const totals = new Map(sumWordScores(words, sourceRows, row => row[0], row => Number(row[1])).map(([hash, entry]) => [hash, entry.score]));
+    const pathRows = new Map(spellings.map(word => [word, paths?.lookup(word) ?? []]));
+    for (const [hash, entry] of sumWordScores(words, pathRows, row => row.content_hash, row => row.score)) totals.set(hash, (totals.get(hash) ?? 0) + entry.score);
+    const inScope = scope && new Set(scope.content_hashes);
+    let ranks = [...totals].filter(([hash]) => paths?.has(hash) && (!inScope || inScope.has(hash))).map(([content_hash, score]) => ({ content_hash, score }))
+      .sort((left, right) => right.score - left.score || (left.content_hash < right.content_hash ? -1 : 1)).slice(0, 500);
+    if (exp.passages(this.compacted) && ranks.length) ranks = await this.rescoreByPassage(ranks, words,
+      words.map(forms => Math.max(...forms.map(form => sourceRows.get(form)?.length ?? 0))), 50);
+    const sources = await this.searchProjectSources(projectId, snapshotId, '', limit, async () => ranks, scope);
+    return { documents, sources };
   }
 
   async searchProject(projectId: string, query: string, limit: number): Promise<LocalSearchHit[]> {

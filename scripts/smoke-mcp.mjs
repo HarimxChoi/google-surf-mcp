@@ -318,7 +318,7 @@ try {
   }
   for (const phrase of [
     'LOCAL PROJECT KNOWLEDGE SEARCH ONLY', 'exact, BM25, vector, and graph',
-    'query_variants', 'one call', 'batched', 'RRF', 'reranked once',
+    'query_variants', 'one call', 'one ranking', 'RRF', 'source_families', 'include_project_ids',
     'never opens Google', 'new external information',
   ]) {
     if (!localSearchTool?.description?.includes(phrase)) {

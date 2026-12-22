@@ -291,10 +291,11 @@ const researchService = createSharedResearchService({
   vectorThreads: baseDeps.config.researchVectorThreads,
   vectorBatchSize: baseDeps.config.researchVectorBatchSize,
   vectorBackend: baseDeps.config.researchVectorBackend,
+  fastSearch: baseDeps.config.researchFastSearch,
   repositoryAuto: baseDeps.config.researchRepoAuto,
   repositoryMaxSourceBytes: baseDeps.config.researchRepoAutoMaxMb * 1024 * 1024,
   repositoryMaxSourceFiles: baseDeps.config.researchRepoAutoMaxFiles,
-  queryTimeoutMs: baseDeps.config.researchQueryTimeoutMs,
+  queryTimeoutMs: baseDeps.config.researchQueryTimeoutMs, openTimeoutMs: baseDeps.config.researchOpenTimeoutMs,
   graphCacheMaxBytes: baseDeps.config.researchGraphCacheMaxMb * 1024 * 1024,
 }, {
   idleMs: baseDeps.config.researchBrokerIdleMs,
@@ -924,7 +925,7 @@ const AssertionContextSchema = z.object({
 
 const ProjectMemorySearchSchema = {
   query: z.string().min(1).max(400).optional().describe('One natural-language query over indexed local project knowledge. Use queries instead for independent grouped answers.'),
-  query_variants: z.array(z.string().min(1).max(400)).max(19).optional().describe('Optional retrieval variants executed inside this one broker request. Exact identifiers and quoted phrases are added deterministically, candidates are fused with RRF, and the primary query is reranked once. Do not make repeated terminal or tool calls for query variants.'),
+  query_variants: z.array(z.string().min(1).max(400)).max(19).optional().describe('Other wordings of the same question, searched in this one request and merged into one ranking. Send up to three whenever you can: they find much more. 1) a plain English version (always, when the question is not in English); 2) likely technical words, library terms and identifier parts; 3) a short description from another angle. Do not repeat the call for variants.'),
   project_id: z.string().min(1).max(64).optional().describe('Primary project to search. Required unless all_projects=true.'),
   include_project_ids: z.array(z.string().min(1).max(64)).max(20).optional().describe('Additional read-only projects searched with the primary project.'),
   all_projects: z.boolean().optional().describe('Search every active named project. Excludes Inbox and cannot be combined with project ids.'),
@@ -1185,9 +1186,9 @@ if (baseDeps.config.researchEnabled) server.registerTool('project_memory_search'
     'LOCAL PROJECT KNOWLEDGE SEARCH ONLY. ' +
     SharedResearchBrokerDescription +
     'Always use this tool when the user asks to find, recall, inspect, or search information already stored in project memory, indexed local roots, papers, codebases, plans, experiments, or decisions. ' +
-    'Use query_variants for multiple retrieval angles in one call instead of opening terminals or calling this tool repeatedly. Query embeddings are batched, candidates are fused with RRF, graph expansion starts from retrieved evidence, and the primary query is reranked once. Only bounded query-focused summaries from that final ranking are returned; stored bodies never bypass this response gate. ' +
+    'Send query_variants with every question: an English version, likely technical words or identifiers, and another wording. Stored text is often English and exact words matter. When you know what you look for, set filters.source_families to ["code"] or to ["document","graph"] (records, notes and pages), so the two do not share the result slots. All variants run in one call and give one ranking. To search several projects, add include_project_ids or set all_projects=true instead of repeating the question for each project. Only bounded query-focused summaries from that final ranking are returned; stored bodies never bypass this response gate. ' +
     'If one retrieval lane times out, the other lanes still return and meta.degraded_lanes identifies the partial lane; do not repeat the same query automatically. ' +
-    'Uses exact, BM25, vector, and graph retrieval with automatic RRF fusion and configured E5 reranking; no separate vector or RRF tool call is needed. Keep default lanes unless deliberately restricting retrieval; filters.retrieval_lanes skips excluded lanes entirely. It never opens Google, a browser, or SearchApi. ' +
+    'Uses exact, BM25, vector, and graph retrieval with automatic RRF fusion; no separate vector or fusion call is needed. Keep default lanes unless deliberately restricting retrieval; filters.retrieval_lanes skips excluded lanes entirely, and naming the graph lane also follows links between records. It never opens Google, a browser, or SearchApi. ' +
     'When the applicable condition is known, filters.assertion_context selects only stored assertions matching it. Omit the filter when discovering possible conditions or finding source documents. ' +
     'Use search or search_parallel only when new external information is required.',
   inputSchema: trackSchema('project_memory_search', ProjectMemorySearchSchema),
@@ -1224,7 +1225,7 @@ if (baseDeps.config.researchEnabled) server.registerTool('project_memory', {
     include_project_ids: z.array(z.string().min(1).max(64)).max(20).optional().describe('Additional read-only projects for one local search or integrated visualization export.'),
     all_projects: z.boolean().optional().describe('Search or export every active named project. Excludes Inbox and cannot be combined with project ids.'),
     query: z.string().min(1).max(400).optional().describe('For get, selects focused evidence from one known stored record: at most 1200 returned characters including page refs, reading up to 1M stored characters (catalog: first 1MiB). capture_truncated reports limited coverage; omit raw paging fields. For discovery use project_memory_search. Never live web.'),
-    query_variants: z.array(z.string().min(1).max(400)).max(19).optional().describe('Optional local retrieval variants for action=search. They run inside one broker request and are fused before one rerank.'),
+    query_variants: z.array(z.string().min(1).max(400)).max(19).optional().describe('Other wordings of the same question for action=search, merged into one ranking. See project_memory_search.'),
     limit: z.number().int().min(1).max(20).default(10).describe('Maximum local RAG results for action=search.'),
     queries: ProjectMemorySearchSchema.queries,
     response_budget_bytes: ProjectMemorySearchSchema.response_budget_bytes,

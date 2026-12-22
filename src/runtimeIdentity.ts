@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
@@ -19,8 +19,8 @@ export function trackSchema<T extends z.ZodRawShape>(name: string, shape: T): T 
   return shape;
 }
 
-function captureBuildId(): string {
-  const root = dirname(fileURLToPath(import.meta.url)), hash = createHash('sha256');
+function captureBuildId(root = dirname(fileURLToPath(import.meta.url))): string {
+  const hash = createHash('sha256');
   const visit = (path: string): void => {
     for (const entry of readdirSync(path, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
       const target = join(path, entry.name);
@@ -36,4 +36,22 @@ function captureBuildId(): string {
 
 export function runtimeIdentity(): { build_id: string; schema_hash: string; schema_tools: string[] } {
   return { build_id: buildId, schema_hash: createHash('sha256').update(canonicalJson(Object.fromEntries(schemas))).digest('hex'), schema_tools: [...schemas.keys()].sort() };
+}
+
+function newestChange(root: string): number {
+  let newest = 0;
+  for (const entry of readdirSync(root, { withFileTypes: true, recursive: true })) {
+    if (entry.isFile() && /\.(?:js|ts)$/.test(entry.name)) newest = Math.max(newest, statSync(join(entry.parentPath, entry.name)).mtimeMs);
+  }
+  return newest;
+}
+
+// Tells a process that runs old code: replaced on disk since it started, or built before the source next to it changed.
+export function buildStatus(root = dirname(fileURLToPath(import.meta.url)), loaded = buildId): {
+  build_id: string; built_at: string; restart_needed: boolean; rebuild_needed: boolean; source_changed_at?: string;
+} {
+  const built = newestChange(root), source = join(root, '..', 'src');
+  const changed = root !== source && existsSync(source) ? newestChange(source) : 0;
+  return { build_id: loaded, built_at: new Date(built).toISOString(), restart_needed: captureBuildId(root) !== loaded,
+    rebuild_needed: changed > built, ...(changed > built ? { source_changed_at: new Date(changed).toISOString() } : {}) };
 }

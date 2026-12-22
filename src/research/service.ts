@@ -1,4 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { exp, flattenFields } from './expFlags.js';
+import { queryWords, WordIndex } from './anyWords.js';
+import { distinctCards, functionCards } from './functionCards.js';
+import { identityKey } from './identity.js';
+import { MAX_STALLED_ATTEMPTS, readJobHealth, retryAt, writeJobHealth, type JobHealth } from './jobHealth.js';
 import { cleanAssertionContext, matchesAssertionContext, renderLiteralAnswer } from './answerEvidence.js';
 import { jobView } from './jobView.js';
 import { hasScope, matchesScope } from './searchFilters.js';
@@ -20,9 +25,10 @@ import { RANKED_SUMMARY_MAX_CHARS } from '../responseLimits.js';
 import { MAX_RESEARCH_CAPTURE_CHARS } from '../searchLimits.js';
 import { VERSION } from '../version.js';
 import type {
+  CodeSymbolRecord,
   ArtifactReference, AssertionAggregateInput, CatalogAccessTier, CatalogAssetKind, CatalogRecordReadback, CatalogTimelineEvent,
   CatalogWriteOperation, DurableWriteReceipt, LegacyRecordReadback,
-  AssertionCorrectionRecord, AssertionRecord, AssertionValue, CaptureResult, DecisionRecord, DocumentRecordReadback,
+  AssertionCorrectionRecord, AssertionRecord, AssertionValue, GraphNodeRecord, CaptureResult, DecisionRecord, DocumentRecordReadback,
   EntityAliasRecord, EntityLinkCandidate, EntityOperationRecord, EntityRecord, EvidenceRecord, FocusedRecordReadback,
   ExperimentRunRecord, ExperimentStatus, GraphAnalysis, GraphArtifact, GraphProjection,
   IntentRevisionRecord,
@@ -33,14 +39,16 @@ import type {
   ResearchSearchContext, ResearchSearchFilters, SearchEventRecord, SourceRecordReadback,
 } from './contracts.js';
 import { runCodeStructureBatchStream, type CodeSourceInput } from './codeStructure.js';
+import type { RecordId } from 'surrealdb';
 import { cosineSimilarity, embeddingContract, embeddingIndexKey, validateEmbeddingBatch, LocalEmbeddingModel, type EmbeddingProvider } from './dense.js';
 import { embeddedStorageEnvironment, embeddingBatchSize } from './resources.js';
 import { DOCUMENT_CHUNK_CHARS, documentChunks } from './documentChunks.js';
 import { compactSourceVectorItems, prunedVectorIds, retrievalGenerationDigest } from './retrievalBuild.js';
 import { aliasId, entityId, normalizeEntityName, rankEntityCandidates } from './entities.js';
-import { buildGraphProjection, type ProjectGraphSource } from './graphProjection.js';
+import { assertionNode, buildGraphProjection, buildSchemaIndex, stableIdentityAliases, type ProjectGraphSource } from './graphProjection.js';
+import { graphNodeText, type GraphWords } from './searchIndexes.js';
 import {
-  graphQuerySeeds, graphSeedNodes, isRetrievalGraphEdge, rankGraphProjection, runGraphSidecar,
+  graphQuerySeeds, graphSeedNodes, isRetrievableNode, isRetrievalGraphEdge, rankGraphProjection, runGraphSidecar,
 } from './graphSidecar.js';
 import { exportInteractiveGraphVisualization } from './interactiveVisualization.js';
 import { searchableByPolicy } from './inventory.js';
@@ -70,12 +78,15 @@ export interface ResearchServiceOptions {
   vectorThreads?: number;
   vectorBatchSize?: number;
   vectorBackend?: 'hnsw' | 'exhaustive' | 'compact';
+  // Search from indexes in memory; code is found by the words of its functions and gets no vectors.
+  fastSearch?: boolean;
   embeddingProvider?: EmbeddingProvider;
   repositoryAuto?: boolean;
   repositoryMaxSourceBytes?: number;
   repositoryMaxSourceFiles?: number;
   repositoryClient?: RepositoryClient;
   queryTimeoutMs?: number;
+  openTimeoutMs?: number;
   graphCacheMaxBytes?: number;
 }
 
@@ -129,6 +140,8 @@ export interface ResearchSearchBatchResult {
 
 export interface ResearchPassiveStatus extends ResearchServiceStatus {
   passive: true;
+  // Stored job counts from the last time the database was open.
+  jobs: JobHealth | null;
   observed_at: string;
   process: {
     process_class: 'in_process' | 'research_broker';
@@ -632,15 +645,17 @@ function fuseRankedGroups(
   groups: LocalSearchHit[][],
   limit: number,
   family?: LocalSearchHit['retrieval_family'],
+  weights?: number[],
 ): LocalSearchHit[] {
   const ranked = new Map<string, { row: LocalSearchHit; score: number; order: number }>();
   let order = 0;
-  for (const rows of groups) {
+  for (const [groupIndex, rows] of groups.entries()) {
+    const groupWeight = weights?.[groupIndex] ?? 1;
     rows.forEach((row, index) => {
       const key = row.url || row.document_id;
       const roleWeight = row.role === 'inventory' ? 0.75
         : row.role === 'method' || row.role === 'result' ? 1.1 : 1;
-      const contribution = roleWeight / (60 + index + 1);
+      const contribution = groupWeight * roleWeight / (60 + index + 1);
       const existing = ranked.get(key);
       if (existing) {
         existing.score += contribution;
@@ -671,6 +686,45 @@ function fuseRankedGroups(
       score,
       ...(family ? { retrieval_family: family, retrieval_families: [family] } : {}),
     }));
+}
+
+// Weighted reciprocal rank fusion that joins the same item found under its document, record or page address.
+// For lists whose scores mean the same: cosine similarity, or word scores of the same kind of text.
+function byScore(groups: LocalSearchHit[][], limit: number): LocalSearchHit[] {
+  return groups.length === 1 ? groups[0].slice(0, limit)
+    : groups.flat().sort((left, right) => (right.score ?? 0) - (left.score ?? 0)).slice(0, limit);
+}
+
+function fuseWeighted(groups: Array<{ rows: LocalSearchHit[]; weight: number }>, limit: number, k = 10): LocalSearchHit[] {
+  type Entry = { row: LocalSearchHit; score: number; order: number };
+  const entries: Entry[] = [], owner = new Map<string, Entry>();
+  for (const { rows, weight } of groups) {
+    const counted = new Set<Entry>(), grouped = exp.identityGroups();
+    let rank = 0;
+    rows.forEach((row, position) => {
+      const keys = [row.url, row.document_id, row.record_id, grouped ? identityKey(row.url) : undefined].filter((value): value is string => Boolean(value));
+      let entry = keys.map(key => owner.get(key)).find(Boolean);
+      if (!entry) { entry = { row, score: 0, order: entries.length }; entries.push(entry); }
+      else if (!counted.has(entry)) entry.row = fuseRankedGroups([[entry.row], [{ ...row, url: entry.row.url, document_id: entry.row.document_id }]], 1)[0];
+      for (const key of keys) if (!owner.has(key)) owner.set(key, entry);
+      if (counted.has(entry)) return;
+      counted.add(entry);
+      // A second copy in one list neither adds a vote nor pushes later results down.
+      const index = grouped ? rank++ : position;
+      entry.score += weight * (row.role === 'inventory' ? 0.75 : row.role === 'method' || row.role === 'result' ? 1.1 : 1) / (k + index + 1);
+    });
+  }
+  return entries.sort((a, b) => b.score - a.score || a.order - b.order).slice(0, limit).map(({ row, score }) => ({ ...row, score }));
+}
+
+function exactTitleFirst<T extends { title?: string; url?: string }>(query: string, rows: T[], enabled: boolean): T[] {
+  if (!enabled) return rows;
+  const key = normalizeEntityName(query);
+  const url = query.trim().toLowerCase().replace(/\/+$/, '');
+  if (!key) return rows;
+  const hit = (row: T) => (row.title && normalizeEntityName(row.title) === key)
+    || (row.url && row.url.trim().toLowerCase().replace(/\/+$/, '') === url);
+  return [...rows.filter(hit), ...rows.filter((row) => !hit(row))];
 }
 
 function preserveBoundedCandidates(
@@ -817,6 +871,11 @@ async function sha256File(path: string): Promise<string> {
   return hash.digest('hex');
 }
 
+// Catalog jobs that share one index publication.
+const CATALOG_JOB_BATCH = 200;
+const SMALL_GRAPH_NODES = 5_000;
+const HANGUL = /\p{Script=Hangul}/u;
+
 export class ResearchService {
   private readonly store: ResearchStore;
   private readonly planLocks = new Map<string, Promise<unknown>>();
@@ -824,7 +883,8 @@ export class ResearchService {
   private readonly graphArtifacts = new Map<string, GraphArtifact>();
   private graphCacheBytes = 0;
   private readonly backgroundJobs = new Set<Promise<unknown>>();
-  private backgroundTail: Promise<unknown> = Promise.resolve();
+  private readonly waitingJobs = { urgent: [] as Array<() => Promise<void>>, bulk: [] as Array<() => Promise<void>> };
+  private runningJobs = false;
   private readonly captureIndexVersions = new Map<string, { requested: number; completed: number }>();
   private readonly searchReads = new Map<string, Promise<unknown>>();
   private readonly searchReadLease = new AsyncLocalStorage<{ closed: boolean; reads: Set<Promise<unknown>> }>();
@@ -832,11 +892,15 @@ export class ResearchService {
   private readonly catalogBatches = new Map<string, Set<string>>();
   private readonly graphTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly embeddings: EmbeddingProvider;
+  private readonly fast: boolean;
   private readonly repositoryClient: RepositoryClient;
   private readonly repositoryJobs = new Set<string>();
   private readonly queryStates = new Map<string, ResearchQueryState>();
   private readonly queryControllers = new Map<string, AbortController>();
   private drainRequested = false;
+  private jobHealth?: JobHealth;
+  // Scheduled index passes per project; the graph waits for them.
+  private readonly indexBacklog = new Map<string, number>();
   private activeBackgroundJobs = 0;
   private recoveredDirtyProjects = false;
   private state: 'disabled' | 'idle' | 'ready' | 'unavailable';
@@ -849,7 +913,11 @@ export class ResearchService {
       options.vectorBackend ?? 'hnsw',
       options.databaseNamespace,
       options.databaseName,
+      options.openTimeoutMs,
     );
+    this.fast = (options.fastSearch ?? !/^(false|0|no|off)$/i.test(process.env.SURF_RESEARCH_FAST_SEARCH ?? '')) && this.store.embedded;
+    this.store.documentVectorsOnly = this.fast || exp.vectorDocumentsOnly();
+    this.store.wordsInMemory = this.fast;
     this.embeddings = options.embeddingProvider ?? new LocalEmbeddingModel(
       options.vectorModel,
       undefined,
@@ -866,7 +934,7 @@ export class ResearchService {
     this.graphCacheBytes = 0;
     this.captureIndexVersions.clear();
     const weight = graphProjectionBytes(shared);
-    if (weight <= (this.options.graphCacheMaxBytes ?? 64 * 1024 * 1024)) {
+    if (weight <= (exp.graphCacheBytes() ?? this.options.graphCacheMaxBytes ?? 64 * 1024 * 1024)) {
       this.graphCache.set(key, shared);
       this.graphCacheBytes = weight;
     }
@@ -884,7 +952,7 @@ export class ResearchService {
       : artifact;
     this.graphArtifacts.clear();
     const weight = graphProjectionBytes(shared.projection);
-    if (weight <= (this.options.graphCacheMaxBytes ?? 64 * 1024 * 1024)) {
+    if (weight <= (exp.graphCacheBytes() ?? this.options.graphCacheMaxBytes ?? 64 * 1024 * 1024)) {
       this.graphArtifacts.set(projectionId, shared);
       this.graphCacheBytes = Math.max(this.graphCacheBytes, weight);
     }
@@ -927,6 +995,7 @@ export class ResearchService {
     return {
       ...this.status(),
       passive: true,
+      jobs: this.jobHealth ?? readJobHealth(this.options.root) ?? null,
       observed_at: new Date().toISOString(),
       process: {
         process_class: processClass,
@@ -1036,18 +1105,13 @@ export class ResearchService {
       this.state = 'ready';
       if (!this.recoveredDirtyProjects) {
         this.recoveredDirtyProjects = true;
-        const pendingJobs = await this.store.listPendingKnowledgeJobs();
+        // First, so that no index job encodes every text again only because the label changed.
+        if (this.store.embedded && this.embeddings.enabled()) this.schedule(() => this.relabelStaleVectors(true), undefined, true);
+        await this.store.cancelForgottenJobs();
+        const pendingJobs = await this.settleInterruptedJobs(await this.store.listPendingKnowledgeJobs());
         const pendingRebuildProjects = new Set(pendingJobs
           .filter((job) => job.kind === 'rebuild')
           .map((job) => job.project_id));
-        const pendingCatalogProjects = new Set(pendingJobs
-          .filter((job) => job.kind === 'retrieval_index' && job.schema_version === 'catalog-record-v1')
-          .map((job) => job.project_id));
-        for (const job of pendingJobs) {
-          if (job.kind === 'retrieval_index' && job.schema_version === 'capture-index-v1') {
-            pendingCatalogProjects.add(job.project_id);
-          }
-        }
         const resumedRetrievals = new Set<string>();
         for (const project of await this.store.listDirtyProjects()) {
           if (!pendingRebuildProjects.has(project.project_id)) this.scheduleGraph(project.project_id);
@@ -1062,18 +1126,36 @@ export class ResearchService {
           } else if (job.kind === 'rebuild') {
             this.scheduleSourceIndex(job);
           } else if (job.kind === 'retrieval_index') {
-            const family = job.schema_version.startsWith('retrieval-v2-document-') ? 'document'
-              : job.schema_version.startsWith('retrieval-v2-code-') ? 'code' : undefined;
-            if (!family || (family === 'document' ? pendingCatalogProjects : pendingRebuildProjects)
-              .has(job.project_id)) continue;
+            const family = /^retrieval-v\d+-document-/.test(job.schema_version) ? 'document'
+              : /^retrieval-v\d+-code-/.test(job.schema_version) ? 'code' : undefined;
             const key = `${job.project_id}\0${family}`;
-            if (resumedRetrievals.has(key)) continue;
+            if (!family || resumedRetrievals.has(key)) continue;
             resumedRetrievals.add(key);
             this.schedule(async () => {
-              if (!this.drainRequested) await this.materializeRetrievalIndex(job.project_id, family);
+              const result = await this.materializeRetrievalIndex(job.project_id, family);
+              if (result && result.status !== 'done') return;
+              // The index is current now, so older unfinished index jobs of this project have nothing left to do.
+              for (const left of pendingJobs) {
+                if (left.project_id === job.project_id && left.kind === 'retrieval_index' && left.job_id !== result?.job_id
+                  && new RegExp(`^retrieval-v\\d+-${family}-`).test(left.schema_version)) {
+                  await this.cancelJob(left.project_id, left.job_id, 'replaced by a newer index of the project');
+                }
+              }
             });
+          } else {
+            // Code and graph steps are not resumed by themselves: their rebuild job or the dirty project starts them again.
+            await this.cancelJob(job.project_id, job.job_id, 'interrupted; the project update that needs this step starts it again');
           }
         }
+        for (const project of await this.store.listProjects()) {
+          // Projects indexed before function texts existed, or cut off while writing them.
+          if (this.usesFunctionTexts() && project.active_code_snapshot_id
+            && project.function_cards_snapshot_id !== project.active_code_snapshot_id) this.scheduleFunctionCards(project.project_id);
+          if (project.code_prune_pending && project.active_code_snapshot_id) {
+            this.scheduleCodePrune(project.project_id, project.active_code_snapshot_id);
+          }
+        }
+        void this.refreshJobHealth();
       }
     } catch (error) {
       this.state = 'unavailable';
@@ -1114,29 +1196,190 @@ export class ResearchService {
     const timer = setTimeout(() => {
       this.graphTimers.delete(projectId);
       this.schedule(async () => {
-        if (!this.drainRequested) await this.materializeGraph([projectId]);
+        // One graph after the queued text is indexed, not one per batch.
+        if (this.indexBacklog.get(projectId)) this.scheduleGraph(projectId);
+        else await this.materializeGraph([projectId]);
       });
     }, 5_000);
     timer.unref();
     this.graphTimers.set(projectId, timer);
   }
 
-  private schedule(operation: () => Promise<unknown>): void {
-    const job = this.backgroundTail.then(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      while (!this.drainRequested && (this.queryControllers.size || this.searchReads.size)) {
-        await new Promise((resolve) => setTimeout(resolve, 25));
+  // A job still marked running was cut off with its process. After several such runs it waits for an operator, so one bad job
+  // cannot stop every start.
+  private async settleInterruptedJobs(jobs: KnowledgeJobRecord[]): Promise<KnowledgeJobRecord[]> {
+    const usable: KnowledgeJobRecord[] = [];
+    for (const job of jobs) {
+      if (job.status === 'running' && (job.stalled_attempts ?? 0) < MAX_STALLED_ATTEMPTS) {
+        // Queued again, so that the next start counts as another attempt.
+        const target = { project_id: job.project_id, job_id: job.job_id };
+        await this.transitionKnowledgeJob({ ...target, status: 'failed', error: 'interrupted before completion' });
+        usable.push(await this.transitionKnowledgeJob({ ...target, status: 'queued' }));
+        continue;
       }
-      this.activeBackgroundJobs++;
-      try { return await operation(); }
-      finally { this.activeBackgroundJobs--; }
+      if (job.status === 'running' && (job.stalled_attempts ?? 0) >= MAX_STALLED_ATTEMPTS) {
+        await this.transitionKnowledgeJob({ project_id: job.project_id, job_id: job.job_id, status: 'failed',
+          error: `stopped after ${MAX_STALLED_ATTEMPTS} interrupted runs without a result` });
+      } else if (job.status === 'failed') {
+        usable.push(await this.transitionKnowledgeJob({ project_id: job.project_id, job_id: job.job_id, status: 'queued' }));
+      } else usable.push(job);
+    }
+    return usable;
+  }
+
+  // Never fails its caller: the counts only inform `doctor`.
+  private async refreshJobHealth(): Promise<void> {
+    try {
+      this.jobHealth = { observed_at: new Date().toISOString(), ...await this.store.jobHealth() };
+      if (this.options.root) await writeJobHealth(this.options.root, this.jobHealth);
+    } catch {}
+  }
+
+  // Puts stopped record and capture index jobs back in the queue, for example after a bulk cancel.
+  async requeueJobs(input: { statuses?: Array<'cancelled' | 'failed'>; project_id?: string; dry_run?: boolean } = {}): Promise<{
+    matched: number; requeued: number; projects: Record<string, number>;
+  }> {
+    await this.ready();
+    const jobs = await this.store.listRequeueableJobs(input.statuses ?? ['cancelled'], input.project_id);
+    const projects: Record<string, number> = {};
+    for (const job of jobs) projects[job.project_id] = (projects[job.project_id] ?? 0) + 1;
+    if (input.dry_run) return { matched: jobs.length, requeued: 0, projects };
+    for (const job of jobs) {
+      const queued = await this.transitionKnowledgeJob({ project_id: job.project_id, job_id: job.job_id, status: 'queued', reset_attempts: true });
+      if (job.schema_version === 'catalog-record-v1') this.scheduleCatalogIndex(queued);
+      else this.scheduleCaptureIndex(queued);
+    }
+    void this.refreshJobHealth();
+    return { matched: jobs.length, requeued: jobs.length, projects };
+  }
+
+  // Compact only: brings every index up to date in one pass, instead of job by job after the next start. A project that
+  // fails keeps its jobs, and the next start continues them.
+  async finishIndexes(log: (message: string) => void = () => {}): Promise<Record<string, unknown>> {
+    await this.store.open();
+    // Nothing is resumed here: this pass does the same work.
+    this.recoveredDirtyProjects = true;
+    this.state = 'ready';
+    await this.store.cancelForgottenJobs();
+    const failures: Array<{ project_id: string; step: string; error: string }> = [];
+    let records = 0, code = 0, graphs = 0, lostVectors = 0;
+    const jobs = { finished: 0, removed: 0 };
+    for (const project of await this.store.listProjects()) {
+      const id = project.project_id, source = project.active_source_snapshot_id, started = Date.now(), times: string[] = [];
+      const step = async (name: string, run: () => Promise<unknown>): Promise<boolean> => {
+        const at = Date.now();
+        try { await run(); return true; } catch (error) {
+          failures.push({ project_id: id, step: name, error: error instanceof Error ? error.message : String(error) });
+          return false;
+        } finally { if (Date.now() - at > 1_000) times.push(`${name} ${Math.round((Date.now() - at) / 1_000)} s`); }
+      };
+      const codeReady = await step('code', async () => {
+        if (source && !project.active_code_snapshot_id?.startsWith(source)) { await this.materializeCodeStructure(id, source); code++; }
+        else if (this.usesFunctionTexts() && project.active_code_snapshot_id && project.function_cards_snapshot_id !== project.active_code_snapshot_id) {
+          await this.writeFunctionCards(id, project.active_code_snapshot_id, await this.store.listCodeSymbols(id));
+        }
+        // Without fast search the code texts are encoded, which can take hours; that stays a background job.
+        if (this.fast && source) await this.materializeRetrievalIndex(id, 'code');
+      });
+      const failed: string[] = [];
+      const indexed = await step('records', async () => {
+        for (let after: string | undefined; ;) {
+          const page = await this.store.listCatalogAssets(id, { after, limit: 100 });
+          for (const { asset_id } of page) {
+            if (await step(`record ${asset_id}`, async () => {
+              const record = await this.store.getCatalogRecord(id, asset_id);
+              if (record) await this.indexCatalogRecord(record);
+            })) records++; else failed.push(asset_id);
+          }
+          if (page.length < 100) break;
+          after = page[page.length - 1].asset_id;
+        }
+      }) && await step('vectors', async () => { await this.materializeRetrievalIndex(id, 'document'); lostVectors += await this.store.dropLostVectors(id); });
+      if (indexed) {
+        const { finished, removed } = await this.store.settleIndexJobs(id, source, codeReady && this.fast, failed);
+        jobs.finished += finished; jobs.removed += removed;
+      }
+      await this.invalidateGraph(id, false);
+      if (await step('graph', async () => await this.materializeGraph([id]))) graphs++;
+      await this.waitForIdle();
+      if (this.fast) await step('search files', async () => await this.buildSearchFiles(id));
+      if (Date.now() - started > 5_000) log(`  ${id.slice(0, 40)}: ${times.join(', ')}`);
+    }
+    return { records, code_projects: code, graphs, vectors_without_text_removed: lostVectors, old_graphs_removed: await this.store.dropOldGraphs(), jobs, failures };
+  }
+
+  // Runs every fast search once, which writes the indexes of larger projects to disk.
+  private async buildSearchFiles(projectId: string): Promise<void> {
+    const model = embeddingIndexKey(this.embeddings);
+    await this.store.searchDocumentWords(projectId, [['index']], 1);
+    await this.store.searchFunctionCards(projectId, [['index']], 1);
+    await this.graphWords(projectId);
+    if (model) await this.store.searchProjectVector(projectId, model, Array.from({ length: this.embeddings.dimensions() }, (_, n) => n ? 0 : 1), 1);
+  }
+
+  private scheduleCodePrune(projectId: string, codeSnapshotId: string): void {
+    this.schedule(async () => {
+      // A newer snapshot schedules its own run.
+      if ((await this.store.getProject(projectId))?.active_code_snapshot_id !== codeSnapshotId) return;
+      await this.store.pruneCodeStructure(projectId, codeSnapshotId, () => this.drainRequested);
     });
-    this.backgroundTail = job.catch(() => {});
+  }
+
+  private async functionTextsReady(projectId: string): Promise<boolean> {
+    const project = await this.ensureProject(projectId);
+    return !(project.active_code_snapshot_id || project.active_source_snapshot_id) || !!project.function_cards_snapshot_id;
+  }
+
+  private usesFunctionTexts(): boolean { return this.fast || exp.functionWords() || exp.functionVectors(); }
+
+  private scheduleFunctionCards(projectId: string): void {
+    this.schedule(async () => await this.locked(`code:${projectId}`, async () => {
+      const snapshotId = (await this.store.getProject(projectId))?.active_code_snapshot_id;
+      if (snapshotId) await this.writeFunctionCards(projectId, snapshotId, await this.store.listCodeSymbols(projectId));
+    }));
+  }
+
+  private trackIndexBacklog(projectId: string, change: 1 | -1): void {
+    this.indexBacklog.set(projectId, Math.max(0, (this.indexBacklog.get(projectId) ?? 0) + change));
+  }
+
+  private async runScheduled(operation: () => Promise<unknown>, whenDraining: () => Promise<unknown>): Promise<unknown> {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    while (!this.drainRequested && (this.queryControllers.size || this.searchReads.size)) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    this.activeBackgroundJobs++;
+    // Work that has not started stays queued in the store; the next process resumes it.
+    try { return await (this.drainRequested ? whenDraining() : operation()); }
+    finally { this.activeBackgroundJobs--; }
+  }
+
+  // One job at a time, saved records and pages first.
+  private async runWaitingJobs(): Promise<void> {
+    if (this.runningJobs) return;
+    this.runningJobs = true;
+    try {
+      for (let next; (next = this.waitingJobs.urgent.shift() ?? this.waitingJobs.bulk.shift());) await next();
+    } finally { this.runningJobs = false; }
+  }
+
+  // Lets new records be indexed between two batches of a code embedding run, which can last hours.
+  private async runUrgentJobs(): Promise<void> {
+    for (let next; !this.drainRequested && (next = this.waitingJobs.urgent.shift());) await next();
+  }
+
+  // `whenDraining` replaces an operation that has not started when a drain is requested.
+  private schedule(operation: () => Promise<unknown>, whenDraining: () => Promise<unknown> = async () => undefined, urgent = false): void {
+    const job = new Promise<unknown>((resolve, reject) => {
+      this.waitingJobs[urgent ? 'urgent' : 'bulk'].push(() => this.runScheduled(operation, whenDraining).then(resolve, reject));
+    });
+    void this.runWaitingJobs();
     this.backgroundJobs.add(job);
-    void job.then(
-      () => this.backgroundJobs.delete(job),
-      () => this.backgroundJobs.delete(job),
-    );
+    const settled = () => {
+      this.backgroundJobs.delete(job);
+      if (!this.backgroundJobs.size) void this.refreshJobHealth();
+    };
+    void job.then(settled, settled);
   }
 
   private async searchRead<T>(key: unknown[], operation: () => Promise<T>, signal?: AbortSignal, coalesce = true): Promise<T> {
@@ -1205,6 +1448,8 @@ export class ResearchService {
       await this.store.putKnowledgeJob({
         ...job,
         status: 'queued',
+        // Stopping on request is not a failed attempt.
+        stalled_attempts: Math.max(0, (job.stalled_attempts ?? 0) - 1),
         stage,
         completed_items: completedItems,
         total_items: totalItems,
@@ -1221,10 +1466,11 @@ export class ResearchService {
     const version = this.captureIndexVersions.get(job.project_id) ?? { requested: 0, completed: 0 };
     this.captureIndexVersions.set(job.project_id, version);
     const requested = ++version.requested;
+    this.trackIndexBacklog(job.project_id, 1);
     this.schedule(async () => {
       try {
         const current = await this.store.getKnowledgeJob(job.job_id);
-        if (!current || current.status === 'done' || current.status === 'cancelled' || this.drainRequested) return;
+        if (!current || current.status === 'done' || current.status === 'cancelled') return;
         if (current.status === 'queued') {
           await this.transitionKnowledgeJob({ project_id: job.project_id, job_id: job.job_id, status: 'running' });
         }
@@ -1248,9 +1494,10 @@ export class ResearchService {
         }
         throw error;
       } finally {
+        this.trackIndexBacklog(job.project_id, -1);
         this.scheduledJobIds.delete(job.job_id);
       }
-    });
+    }, undefined, true);
   }
 
   private scheduleCatalogIndex(job: KnowledgeJobRecord): void {
@@ -1260,13 +1507,15 @@ export class ResearchService {
     if (pending) { pending.add(job.job_id); return; }
     const queue = new Set([job.job_id]);
     this.catalogBatches.set(job.project_id, queue);
+    this.trackIndexBacklog(job.project_id, 1);
     this.schedule(async () => {
       const completed: KnowledgeJobRecord[] = [];
       const processed = new Set<string>();
       try {
-        // A bulk write publishes retrieval/graph once for the accumulated project batch.
+        // A bulk write shares one index publication per batch. A long queue is saved batch by batch, so an interruption
+        // costs at most the batch that was running.
         await new Promise(resolveDelay => setTimeout(resolveDelay, 25));
-        while (queue.size) {
+        while (queue.size && processed.size < CATALOG_JOB_BATCH) {
           const id = queue.values().next().value!;
           queue.delete(id);
           processed.add(id);
@@ -1306,10 +1555,10 @@ export class ResearchService {
             }
           } catch (error) { await this.failKnowledgeJob(id, error); }
         }
-        if (!completed.length || this.drainRequested) return;
-        await this.materializeRetrievalIndex(job.project_id, 'document');
-        await this.invalidateGraph(job.project_id, false);
-        await this.materializeGraph([job.project_id]);
+        if (!completed.length) return;
+        const published = await this.materializeRetrievalIndex(job.project_id, 'document');
+        // Stopped by a drain: the text of these records is saved, and the next run only publishes it.
+        if (published && published.status !== 'done') return;
         for (const current of completed) {
           if (await this.knowledgeJobCancelled(current.job_id)) continue;
           await this.transitionKnowledgeJob({ project_id: job.project_id, job_id: current.job_id,
@@ -1318,9 +1567,13 @@ export class ResearchService {
           const receipt = await this.store.getOperationReceiptByJobId(current.job_id);
           if (receipt) await this.store.updateOperationReceipt({ ...receipt, index_state: 'current' });
         }
+        completed.length = 0;
+        await this.invalidateGraph(job.project_id, queue.size > 0);
+        if (!queue.size && !this.drainRequested) await this.materializeGraph([job.project_id]);
       } catch (error) {
         for (const current of completed) await this.failKnowledgeJob(current.job_id, error);
       } finally {
+        this.trackIndexBacklog(job.project_id, -1);
         this.catalogBatches.delete(job.project_id);
         for (const id of [...processed, ...queue]) this.scheduledJobIds.delete(id);
         for (const id of queue) {
@@ -1328,7 +1581,7 @@ export class ResearchService {
           if (next && !this.drainRequested) this.scheduleCatalogIndex(next);
         }
       }
-    });
+    }, undefined, true);
   }
 
   private scheduleSourceIndex(job: KnowledgeJobRecord): void {
@@ -1393,7 +1646,7 @@ export class ResearchService {
       } finally {
         this.scheduledJobIds.delete(job.job_id);
       }
-    });
+    }, () => this.checkpointKnowledgeJobForDrain(job.project_id, job.job_id, 'code', 0, 3));
   }
 
   private async indexAdditionalRoot(projectId: string, label: string, path: string): Promise<void> {
@@ -1497,7 +1750,8 @@ export class ResearchService {
           queued = true;
           const label = `gh-${repository.owner}-${repository.name}`
             .replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 32);
-          this.schedule(async () => {
+          // Not recorded in the store, so it also runs during a drain.
+          const ingest = async () => {
             try {
               await this.repositoryClient.checkout(repository, paths, destination);
               await this.indexAdditionalRoot(project.project_id, label, destination);
@@ -1510,7 +1764,8 @@ export class ResearchService {
             } finally {
               this.repositoryJobs.delete(key);
             }
-          });
+          };
+          this.schedule(ingest, ingest);
         }
       }
       decisions.push(decision);
@@ -1787,6 +2042,8 @@ export class ResearchService {
     const fallbackText = stableJson(record.revision.fields);
     const chunkSetId = record.revision.body_blob_id
       ?? createHash('sha256').update(fallbackText).digest('hex');
+    const indexed = await this.store.indexedCatalogVersion(record.asset.project_id, documentIdValue);
+    if (indexed?.chunk_set_id === chunkSetId && indexed.revision_id === record.revision.revision_id) return;
     const now = new Date().toISOString();
     let chunkIndex = 0;
     let bodyOffset = 0;
@@ -2399,8 +2656,9 @@ export class ResearchService {
     if (!job || job.project_id !== project.project_id) throw new Error('job_id must belong to the project');
     const start = Math.max(0, Math.floor(offset));
     const end = start + Math.min(500, Math.max(1, Math.floor(limit)));
-    return { job_id: jobId, source_ids: job.affected_source_ids.slice(start, end), total: job.affected_source_ids.length,
-      ...(end < job.affected_source_ids.length ? { next_offset: end } : {}) };
+    const sources = await this.store.archivedJobSources(job);
+    return { job_id: jobId, source_ids: sources.slice(start, end), total: sources.length,
+      ...(end < sources.length ? { next_offset: end } : {}) };
   }
 
   async waitForJob(
@@ -2525,7 +2783,7 @@ export class ResearchService {
       throw new Error('job has no resumable request; retry the original sync/rebuild command');
     }
     if (job.status === 'failed' || job.status === 'cancelled' || job.status === 'done') {
-      job = await this.transitionKnowledgeJob({ project_id: project.project_id, job_id: jobId, status: 'queued' });
+      job = await this.transitionKnowledgeJob({ project_id: project.project_id, job_id: jobId, status: 'queued', reset_attempts: true });
     }
     if (job.request) this.scheduleProjectOperation(job);
     else if (job.kind === 'rebuild') this.scheduleSourceIndex(job);
@@ -2610,7 +2868,7 @@ export class ResearchService {
     await mkdir(directory, { recursive: true });
     await writeFile(join(directory, `${traceId}.json`), JSON.stringify({ job_id: jobId, stage: job.stage,
       source_id: sourceId, message, stack: error instanceof Error ? error.stack : undefined }), { mode: 0o600 });
-    await this.store.putKnowledgeJob({ ...job, status: 'failed', error: message.slice(0, 2000),
+    await this.store.putKnowledgeJob({ ...job, status: 'failed', error: message.slice(0, 2000), retry_at: retryAt(job, message),
       failures: [...(job.failures ?? []), { stage: job.stage ?? 'unknown', source_id: sourceId,
         message: message.slice(0, 500), trace_id: traceId }].slice(-20),
       revision: (job.revision ?? 1) + 1, updated_at: new Date().toISOString() });
@@ -4022,6 +4280,8 @@ export class ResearchService {
     result_digest?: string;
     result_counts?: Record<string, number>;
     error?: string;
+    // An operator's request starts the count of unfinished runs again.
+    reset_attempts?: boolean;
   }): Promise<KnowledgeJobRecord> {
     const project = await this.ensureProject(input.project_id);
     return await this.locked(`job-state:${input.job_id}`, async () => {
@@ -4039,10 +4299,17 @@ export class ResearchService {
       if (!allowed[job.status].includes(input.status)) {
         throw new Error(`invalid job transition: ${job.status} -> ${input.status}`);
       }
+      // A finished job that runs again needs its archived source list back.
+      const { affected_sources_archive: archived, affected_source_count: _count, ...plain } = job;
+      const base = input.status === 'queued' && archived
+        ? { ...plain, affected_source_ids: await this.store.archivedJobSources(job) } : job;
       return await this.store.putKnowledgeJob({
-        ...job,
+        ...base,
         status: input.status,
         attempts: input.status === 'running' ? job.attempts + 1 : job.attempts,
+        stalled_attempts: input.status === 'running' ? (job.stalled_attempts ?? 0) + 1
+          : input.reset_attempts || input.status === 'done' || job.status === 'cancelled' || job.status === 'done' ? 0 : job.stalled_attempts ?? 0,
+        retry_at: input.status === 'failed' ? retryAt(job, input.error ?? '') : undefined,
         revision: (job.revision ?? 1) + 1,
         ...(input.result_digest
           ? { result_digest: cleanText(input.result_digest, 'result_digest', 200) }
@@ -4163,6 +4430,63 @@ export class ResearchService {
     return revision;
   }
 
+  maintenanceStore(): ResearchStore {
+    return this.store;
+  }
+
+  // Vectors stored before labels carried the encoder fingerprint are skipped by search. They move to the
+  // current label after a sample, encoded again from the same text, matches what is stored.
+  async relabelStaleVectors(quickCheck = false): Promise<Record<string, unknown>> {
+    const model = embeddingIndexKey(this.embeddings), old = this.embeddings.modelId();
+    if (!model || !old || model === old) return { relabeled: 0, reason: 'vector search is off' };
+    const db = await this.store.open();
+    // Asked per project, because that uses the index; the usual answer is that there is none.
+    const projects = quickCheck ? (await this.store.listProjects()).map(project => project.project_id) : [];
+    const found = projects.length ? await db.query<Array<RecordId[]>>(projects.map((_, n) => (
+      `SELECT VALUE id FROM retrieval_vector WHERE project_id = $p${n} AND embedding_model = $old LIMIT 1`)).join(';'),
+    { old, ...Object.fromEntries(projects.map((id, n) => [`p${n}`, id])) }).collect() : [];
+    if (quickCheck && !found.some(rows => rows.length)) return { relabeled: 0 };
+    const [groups] = await db.query<[Array<{ project_id: string; source_family: 'document' | 'code'; n: number }>]>(
+      'SELECT project_id, source_family, count() AS n FROM retrieval_vector WHERE embedding_model = $old GROUP BY project_id, source_family', { old },
+    ).collect();
+    if (!groups.length) return { relabeled: 0 };
+    const similarity: number[] = [];
+    for (const { project_id, source_family } of groups.sort((a, b) => a.n - b.n)) {
+      if (similarity.length >= 48) break;
+      const indexed = await this.store.listRetrievalItemStates(project_id, source_family);
+      if (!indexed.length) continue;
+      const items = new Map((await this.buildRetrievalItems(project_id, source_family)).map(item => [item.item_id, item]));
+      const states = indexed.filter(state => {
+        const item = items.get(state.item_id);
+        return item && state.text_hash === createHash('sha256').update(item.text).digest('hex');
+      });
+      const stride = Math.max(1, Math.floor(states.length / 12));
+      const wanted = states.filter((_, index) => index % stride === 0).slice(0, 12).map(state => state.item_id);
+      const [stored] = await db.query<[Array<{ item_id: string; embedding: number[] }>]>(
+        'SELECT item_id, embedding FROM retrieval_vector WHERE project_id = $project_id AND embedding_model = $old AND item_id IN $wanted',
+        { project_id, old, wanted },
+      ).collect();
+      if (!stored.length) continue;
+      const fresh = await this.embeddings.embedPassages(stored.map(row => items.get(row.item_id)!.text));
+      stored.forEach((row, index) => similarity.push(cosineSimilarity(row.embedding, fresh[index])));
+    }
+    similarity.sort((a, b) => a - b);
+    const lowest = similarity[0] ?? 0, median = similarity[similarity.length >> 1] ?? 0;
+    const check = { checked: similarity.length, lowest_similarity: similarity.length ? lowest : null };
+    // Measured on 114 vectors of a real store: median 0.998, a few texts down to 0.971, and at most 0.948 for another text.
+    if (median < 0.99 || lowest < 0.95) return { relabeled: 0, ...check, reason: 'the stored vectors could not be confirmed; run a rebuild instead' };
+    let relabeled = 0;
+    for (const table of ['retrieval_vector', 'retrieval_item']) {
+      const [ids] = await db.query<[RecordId[]]>(`SELECT VALUE id FROM ${table} WHERE embedding_model = $old`, { old }).collect();
+      for (let index = 0; index < ids.length; index += 500) {
+        if (this.drainRequested) return { relabeled: index, ...check, reason: 'stopped; the next start continues' };
+        await db.query('UPDATE $ids SET embedding_model = $model RETURN NONE', { ids: ids.slice(index, index + 500), model }).collect();
+      }
+      if (table === 'retrieval_vector') relabeled = ids.length;
+    }
+    return { relabeled, ...check };
+  }
+
   private async buildRetrievalItems(
     projectId: string,
     sourceFamily: 'document' | 'code',
@@ -4172,11 +4496,12 @@ export class ResearchService {
         throw new Error(`retrieval ${lane}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
       }
     };
-    const [documents, documentChunks, sources, symbols] = await Promise.all([
+    const [documents, documentChunks, sources, symbols, cards] = await Promise.all([
       sourceFamily === 'document' ? read('document metadata', this.store.listProjectDocuments(projectId, false)) : [],
       sourceFamily === 'document' ? read('document chunks', this.store.listProjectDocumentChunks(projectId)) : [],
       sourceFamily === 'code' ? this.store.listProjectSourceBodies(projectId) : [],
       sourceFamily === 'code' ? this.store.listCodeSymbols(projectId) : [],
+      sourceFamily === 'code' && exp.functionVectors() && !this.store.documentVectorsOnly ? this.store.listFunctionCards(projectId) : undefined,
     ]);
     const symbolNames = new Map<string, string[]>();
     for (const symbol of symbols) {
@@ -4227,14 +4552,31 @@ export class ResearchService {
         ...(source.role ? { role: source.role } : {}),
       }));
     });
-    return [...documentItems, ...sourceItems];
+    // One vector per distinct function; the copies of a function share it.
+    const entries = new Map(cards ? sources.map(source => [source.entry_id, source]) : []);
+    const functionItems: RetrievalIndexItem[] = distinctCards(cards?.cards ?? []).flatMap((card) => {
+      const source = entries.get(card.entry_id);
+      return source ? [{
+        item_id: `function:${card.entry_id}:${card.start_line}:${card.name}`.slice(0, 300),
+        project_id: projectId,
+        source_family: 'code' as const,
+        source_id: card.entry_id,
+        title: `${source.root}/${source.path}`,
+        url: `surf://projects/${projectId}/files/${card.entry_id}`,
+        content_hash: source.content_hash,
+        exact_terms: [],
+        text: card.text.slice(0, exp.functionVectorChars()),
+      }] : [];
+    });
+    return [...documentItems, ...sourceItems, ...functionItems];
   }
 
   private async materializeRetrievalIndex(
     projectId: string,
     sourceFamily: 'document' | 'code',
   ): Promise<KnowledgeJobRecord | undefined> {
-    return await this.locked(`retrieval:${projectId}`, async () => (
+    // Per family: record indexing runs in the middle of a code run of the same project.
+    return await this.locked(`retrieval:${projectId}\0${sourceFamily}`, async () => (
       await this.materializeRetrievalIndexLocked(projectId, sourceFamily)
     ));
   }
@@ -4249,8 +4591,10 @@ export class ResearchService {
       throw new Error(`retrieval item-state planning: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     });
     const model = embeddingIndexKey(this.embeddings);
-    if (!model) {
-      await this.store.commitRetrievalGeneration(projectId, sourceFamily, digest, delta);
+    if (!model || (sourceFamily === 'code' && this.store.documentVectorsOnly)) {
+      // Code vectors from before the switch would still be found by searches that read all vectors.
+      const stale = model ? await this.store.listVectorItemIds(projectId, 'code') : [];
+      await this.store.commitRetrievalGeneration(projectId, sourceFamily, digest, delta, [], undefined, stale);
       return undefined;
     }
     const vectorItems = this.options.vectorBackend === 'compact'
@@ -4269,13 +4613,12 @@ export class ResearchService {
     };
     let job = await this.queueKnowledgeJob({
       ...identity,
-      affected_source_ids: vectorItems.map((item) => item.source_id),
+      affected_source_ids: [...delta.changed_items, ...delta.removed_items].map((item) => item.source_id),
     });
     if (job.status === 'done') {
-      if (delta.inserted || delta.updated || delta.removed || prunedVectorItemIds.length) {
-        throw new Error('completed retrieval generation does not match current item state');
-      }
-      return job;
+      if (!delta.inserted && !delta.updated && !delta.removed && !prunedVectorItemIds.length) return job;
+      // The texts went back to a state that was indexed before, so the finished job runs again.
+      job = await this.transitionKnowledgeJob({ project_id: projectId, job_id: job.job_id, status: 'queued' });
     }
     if (job.status === 'running') {
       job = await this.transitionKnowledgeJob({
@@ -4316,8 +4659,12 @@ export class ResearchService {
           text_hash: createHash('sha256').update(item.text).digest('hex'),
         })).digest('hex'));
       const cached = await this.store.cachedEmbeddings(cacheKeys);
+      // Vectors written before index entries existed are still right for an unchanged text.
+      const kept = sourceFamily === 'document' ? await this.store.storedVectors(projectId, model, pendingItems.filter((item) => !states.has(item.item_id))) : new Map<string, number[]>();
+      pendingItems.forEach((item, index) => { const vector = kept.get(item.item_id); if (vector) cached.set(cacheKeys[index], vector); });
+      const firstUse = new Map(cacheKeys.map((key, index) => [key, index] as const).reverse());
       const missing = pendingItems.map((item, index) => ({ item, index, cache_key: cacheKeys[index] }))
-        .filter((row) => !cached.has(row.cache_key));
+        .filter((row) => !cached.has(row.cache_key) && firstUse.get(row.cache_key) === row.index);
       const generatedByKey = new Map<string, number[]>();
       const batchSize = embeddingBatchSize(this.options.vectorBatchSize);
       for (let offset = 0; offset < missing.length; offset += batchSize) {
@@ -4336,6 +4683,7 @@ export class ResearchService {
         await this.updateKnowledgeJobProgress(
           projectId, job.job_id, 'embedding', offset + batch.length, missing.length,
         );
+        if (sourceFamily === 'code') await this.runUrgentJobs();
       }
       if (await this.knowledgeJobCancelled(job.job_id)) throw new Error(`job ${job.job_id} cancelled`);
       if (await this.checkpointKnowledgeJobForDrain(
@@ -4353,7 +4701,7 @@ export class ResearchService {
       await this.updateKnowledgeJobProgress(
         projectId, job.job_id, 'retrieval_publish', vectorItems.length, vectorItems.length,
       );
-      await this.store.commitRetrievalGeneration(
+      const committed = await this.store.commitRetrievalGeneration(
         projectId,
         sourceFamily,
         digest,
@@ -4361,7 +4709,12 @@ export class ResearchService {
         pendingItems.map((item, index) => ({ item, embedding: vectors[index] })),
         model,
         prunedVectorItemIds,
+        async (done, total) => {
+          await this.updateKnowledgeJobProgress(projectId, job.job_id, 'retrieval_publish', done, total);
+          return await this.checkpointKnowledgeJobForDrain(projectId, job.job_id, 'retrieval_publish', done, total);
+        },
       );
+      if (!committed) return await this.store.getKnowledgeJob(job.job_id);
       job = await this.transitionKnowledgeJob({
         project_id: projectId,
         job_id: job.job_id,
@@ -4417,6 +4770,21 @@ export class ResearchService {
       loaded.count += sources.length;
       yield sources.map((source) => ({ project_id: projectId, ...source }));
     }
+  }
+
+  async writeFunctionCards(projectId: string, codeSnapshotId: string, symbols: CodeSymbolRecord[]): Promise<number> {
+    let count = 0;
+    // Settings, results and notes have no functions but are searched the same way.
+    const entries = [...await this.store.listCodeSourceEntries(projectId), ...await this.store.listCodeSourceEntries(projectId, false)];
+    for await (const files of this.codeSourceBatches(projectId, entries, { count: 0 })) {
+      const cards = functionCards(files, symbols);
+      await this.store.replaceFunctionCards(projectId, codeSnapshotId, cards);
+      count += cards.length;
+    }
+    await this.store.completeFunctionCards(projectId, codeSnapshotId);
+    // Build and save the index now rather than during somebody's first search.
+    if (this.fast) await this.store.searchFunctionCards(projectId, [['index']], 1);
+    return count;
   }
 
   private async materializeCodeStructure(
@@ -4483,6 +4851,7 @@ export class ResearchService {
             structure.symbols,
             structure.relations,
           );
+          if (this.usesFunctionTexts()) await this.writeFunctionCards(projectId, codeSnapshotId, structure.symbols);
           await this.invalidateGraph(projectId, false);
           const completed = await this.transitionKnowledgeJob({
             project_id: projectId,
@@ -4498,7 +4867,7 @@ export class ResearchService {
               code_relations: structure.relations.length,
             },
           });
-          this.schedule(async () => await this.store.pruneCodeStructure(projectId, codeSnapshotId));
+          this.scheduleCodePrune(projectId, codeSnapshotId);
           return completed;
         });
         return job;
@@ -4698,7 +5067,97 @@ export class ResearchService {
       };
     }));
     const projection = buildGraphProjection(sources);
+    if (exp.recordText() || exp.symbolText()) await this.enrichSearchText(projection, sources);
+    if (exp.similarK() > 0) await this.addSimilarDocumentEdges(projection, projectIds, exp.similarK(), exp.similarMin());
     return this.rememberGraphProjection(key, projection);
+  }
+
+  private async enrichSearchText(projection: GraphProjection, sources: ProjectGraphSource[]): Promise<void> {
+    if (exp.recordText()) {
+      const revisions = new Map<string, NonNullable<ProjectGraphSource["catalog_revisions"]>[number]>();
+      for (const source of sources) for (const revision of source.catalog_revisions ?? []) revisions.set(revision.revision_id, revision);
+      const blobIds = [...new Set([...revisions.values()].map(revision => revision.body_blob_id).filter((id): id is string => !!id))];
+      const bodies = new Map<string, string>();
+      for (let index = 0; index < blobIds.length; index += 500) {
+        for (const row of await this.store.blobTexts(blobIds.slice(index, index + 500))) bodies.set(row.blob_id, row.text);
+      }
+      const fields = new Map<string, string>(), revisionIds = [...revisions.keys()];
+      for (let index = 0; index < revisionIds.length; index += 200) {
+        const rows = await this.store.catalogRevisionFields(revisionIds.slice(index, index + 200));
+        for (const row of rows) fields.set(row.revision_id, flattenFields(row.fields ?? {}).join('\n').slice(0, 2_000));
+      }
+      for (const node of projection.nodes) {
+        const revision = node.revision_id ? revisions.get(node.revision_id) : undefined;
+        if (!revision) continue;
+        node.text = `${fields.get(revision.revision_id) ?? ''}\n${revision.body_blob_id ? bodies.get(revision.body_blob_id) ?? '' : ''}`.slice(0, 2_000);
+      }
+    }
+    if (exp.symbolText()) {
+      for (const source of sources) {
+        const projectId = source.project.project_id;
+        const { sources: files } = await this.store.listCodeSourceBodies(projectId);
+        const byEntry = new Map(files.map(file => [file.source_entry_id, { path: file.path, lines: file.text.split('\n') }]));
+        const symbols = new Map(source.symbols.map(symbol => [symbol.symbol_id, symbol]));
+        for (const node of projection.nodes) {
+          if (node.kind !== 'symbol' || node.project_id !== projectId || !node.source_id) continue;
+          const symbol = symbols.get(node.source_id);
+          const file = symbol ? byEntry.get(symbol.source_entry_id) : undefined;
+          if (!symbol || !file) continue;
+          const body = file.lines.slice(Math.max(0, symbol.start_line - 1), Math.min(symbol.end_line, symbol.start_line + 24)).join('\n');
+          node.text = `${symbol.language} ${symbol.kind} ${symbol.name} ${file.path}\n${body}`.slice(0, 1_500);
+          (node as { searchable?: boolean }).searchable = true;
+        }
+      }
+    }
+  }
+
+  private async addSimilarDocumentEdges(
+    projection: GraphProjection, projectIds: string[], k: number, minCosine: number,
+  ): Promise<void> {
+    for (const projectId of projectIds) {
+      const nodeBySource = new Map(projection.nodes
+        .filter(node => node.project_id === projectId && node.kind === 'document' && node.source_id)
+        .map(node => [node.source_id!, node.node_id]));
+      const sums = new Map<string, { vector: Float64Array; count: number }>();
+      for (const row of await this.store.documentVectors(projectId)) {
+        if (!nodeBySource.has(row.source_id) || row.embedding.length !== 384) continue;
+        const entry = sums.get(row.source_id) ?? { vector: new Float64Array(384), count: 0 };
+        for (let i = 0; i < 384; i++) entry.vector[i] += row.embedding[i];
+        entry.count++;
+        sums.set(row.source_id, entry);
+      }
+      const ids = [...sums.keys()].sort();
+      const matrix = new Float32Array(ids.length * 384);
+      ids.forEach((id, row) => {
+        const vector = sums.get(id)!.vector;
+        const norm = Math.hypot(...vector) || 1;
+        for (let i = 0; i < 384; i++) matrix[row * 384 + i] = vector[i] / norm;
+      });
+      for (let a = 0; a < ids.length; a++) {
+        const best: Array<[number, number]> = [];
+        for (let b = 0; b < ids.length; b++) {
+          if (a === b) continue;
+          let dot = 0;
+          for (let i = 0; i < 384; i++) dot += matrix[a * 384 + i] * matrix[b * 384 + i];
+          if (dot < minCosine) continue;
+          best.push([dot, b]);
+          if (best.length > k * 4) { best.sort((x, y) => y[0] - x[0]); best.length = k; }
+        }
+        best.sort((x, y) => y[0] - x[0] || x[1] - y[1]);
+        for (const [cosine, b] of best.slice(0, k)) {
+          const source = nodeBySource.get(ids[a])!;
+          const target = nodeBySource.get(ids[b])!;
+          projection.edges.push({
+            edge_id: createHash('sha256').update(`${projectId}\0${source}\0${target}\0SIMILAR_TO`).digest('hex').slice(0, 32),
+            project_id: projectId,
+            source,
+            target,
+            type: 'SIMILAR_TO',
+            weight: Math.round(cosine * 1000) / 1000,
+          });
+        }
+      }
+    }
   }
 
   async exportVisualization(input: {
@@ -5028,7 +5487,12 @@ export class ResearchService {
       ?? await this.store.loadGraphArtifact(projectionId);
     if (!artifact) return [];
     const remembered = this.rememberGraphArtifact(projectionId, artifact);
+    const textSeeds = exp.ftSeeds()
+      ? (await this.store.searchGraphSeeds([project.project_id], [query, ...queryVariants], 16))
+        .filter(seed => seed.projection_id === projectionId).sort((a, b) => b.score - a.score).map(seed => seed.node_id)
+      : [];
     const seeds = [...new Set([
+      ...textSeeds,
       ...queryVariants.flatMap(value => graphQuerySeeds(remembered.projection, value, 2)),
       ...graphSeedNodes(remembered.projection, seedHits.flatMap(hit => [hit.document_id, hit.url])),
     ])];
@@ -5043,22 +5507,178 @@ export class ResearchService {
     );
   }
 
-  private graphSearchHits(
-    projection: GraphProjection,
-    query: string,
-    limit: number,
-    projectIds: Set<string>,
-    pagerank: Record<string, number> = {},
-    seeds: string[] = [],
-    filters?: ResearchSearchFilters,
-  ): LocalSearchHit[] {
+  private readonly graphWordIndexes = new WeakMap<GraphProjection, WordIndex>();
+
+  // Built once per graph version and dropped together with the cached graph.
+  private graphWordIndex(projection: GraphProjection): WordIndex {
+    let index = this.graphWordIndexes.get(projection);
+    if (!index) {
+      const { nodes } = projection;
+      index = new WordIndex(nodes.length, row => nodes[row].project_id !== 'shared' && isRetrievableNode(nodes[row])
+        ? `${nodes[row].label}\n${nodes[row].text?.slice(0, 2_000) ?? ''}` : undefined);
+      this.graphWordIndexes.set(projection, index);
+    }
+    return index;
+  }
+
+  // The searchable nodes of a project's graph without its code and edges, plus the facts recorded or withdrawn since it was built.
+  // A small graph is brought up to date first; a large one takes minutes and is rebuilt in the background.
+  private async graphWords(projectId: string): Promise<GraphWords | undefined> {
+    return await this.store.searchIndexes.graphs.get(projectId, async held => {
+      let value = held, save = false;
+      const load = async (id: string): Promise<void> => {
+        if (value?.id === id) return;
+        const projection = (this.graphArtifacts.get(id) ?? await this.store.loadGraphArtifact(id))?.projection;
+        // The pointer can move to a graph a moment before that graph is active; keep the previous one until then.
+        if (!projection) return;
+        const nodes = projection.nodes.filter(node => node.project_id !== 'shared' && node.kind !== 'symbol' && node.kind !== 'source'
+          && isRetrievableNode(node)).map(node => node.text && node.text.length > 2_000 ? { ...node, text: node.text.slice(0, 2_000) } : node);
+        value = { id, nodes, words: new WordIndex(nodes.length, row => graphNodeText(nodes[row])) };
+        save = true;
+      };
+      let current = await this.store.currentGraph(projectId);
+      if (current.projection_id) await load(current.projection_id);
+      if (!current.current && (!value || value.nodes.length <= SMALL_GRAPH_NODES)) {
+        await this.materializeGraph([projectId]);
+        current = await this.store.currentGraph(projectId);
+        if (current.projection_id) await load(current.projection_id);
+      }
+      if (!value) return { value: undefined };
+      const marker = current.current ? '' : (await this.store.getProject(projectId))?.graph_dirty_at ?? '';
+      if (!marker) return { value: value.fresh ? { ...value, fresh: undefined } : value, save };
+      if (value.fresh?.marker === marker) return { value, save };
+      const facts = await this.store.listAssertions(projectId), known = new Set(value.nodes.filter(node => node.kind === 'assertion').map(node => node.source_id));
+      const nodes = facts.filter(row => !known.has(row.assertion_id)).map(row => assertionNode(projectId, row));
+      for (const row of facts) known.delete(row.assertion_id);
+      return { value: { ...value, fresh: { marker, nodes, withdrawn: known, words: new WordIndex(nodes.length, row => graphNodeText(nodes[row])) } }, save };
+    });
+  }
+
+  // Projects whose graph holds all words of a query, best match first.
+  private async graphSeedProjects(projectIds: string[], queries: string[]): Promise<Array<{ project_id: string; score: number }>> {
+    const seeds: Array<{ project_id: string; score: number }> = [];
+    for (const project_id of projectIds) {
+      const graph = await this.graphWords(project_id);
+      const score = Math.max(0, ...queries.map(query => graph?.words.search([[query]], 1)[0]?.score ?? 0));
+      if (score) seeds.push({ project_id, score });
+    }
+    return seeds.sort((left, right) => right.score - left.score);
+  }
+
+  private async searchAnyWords(
+    projectIds: string[], query: string, limit: number, graphProject?: ProjectRecord, filters?: ResearchSearchFilters, signal?: AbortSignal, fast = false, withGraph = true,
+  ): Promise<LocalSearchHit[][]> {
+    const words = queryWords(query);
+    const lists = await mapConcurrent(projectIds, 2, async projectId => {
+      ensureNotAborted(signal);
+      const scope = hasScope(filters) ? await this.store.retrievalScope(projectId, filters!) : undefined;
+      if (fast) {
+        const documents = await this.searchRead(['document-words', projectId, words, limit, filters],
+          () => this.store.searchDocumentWords(projectId, words, limit, scope), signal);
+        const graph = withGraph ? await this.searchRead(['graph-words', projectId], () => this.graphWords(projectId), signal) : undefined;
+        const search = (nodes: GraphNodeRecord[], index: WordIndex, base?: WordIndex) => this.graphNodeHits(nodes, new Set([projectId]), filters,
+          index.search(words, limit * 5, undefined, base)).slice(0, limit);
+        const nodes = !graph ? [] : [...search(graph.nodes, graph.words).filter(hit => !graph.fresh?.withdrawn.has(hit.document_id)), ...graph.fresh ? search(graph.fresh.nodes, graph.fresh.words, graph.words) : []]
+          .sort((left, right) => (right.score ?? 0) - (left.score ?? 0)).slice(0, limit);
+        return [documents, [], nodes, await this.searchRead(['function-words', projectId, words, limit, filters],
+          () => this.store.searchFunctionCards(projectId, words, limit, scope), signal)];
+      }
+      const found = await this.searchRead(['any-words', projectId, words, limit, filters],
+        () => this.store.searchProjectAnyWords(projectId, words, limit, scope), signal);
+      const current = graphProject?.project_id === projectId ? await this.store.currentGraph(projectId) : undefined;
+      const artifact = current?.projection_id
+        ? this.graphArtifacts.get(current.projection_id) ?? await this.store.loadGraphArtifact(current.projection_id) : undefined;
+      const nodes = artifact ? this.graphSearchHits(artifact.projection, query, limit, new Set([projectId]), {}, [], filters,
+        this.graphWordIndex(artifact.projection).search(words, limit * 5)) : [];
+      const functions = this.fast || exp.functionWords() ? await this.searchRead(['function-words', projectId, words, limit, filters],
+        () => this.store.searchFunctionCards(projectId, words, limit, scope), signal) : [];
+      return [found.documents, found.sources, nodes, functions];
+    });
+    return lists.flat();
+  }
+
+  // All wordings of a question in one project before the next, because the indexes of several large projects do not fit in memory together.
+  // The result has one list per wording and kind of content, best score first; a list per project would give every project the same weight.
+  private async searchProjectsWords(projectIds: string[], texts: string[], limit: number, filters: ResearchSearchFilters | undefined, signal: AbortSignal, withGraph: boolean): Promise<LocalSearchHit[][]> {
+    const found = await mapConcurrent(projectIds, 2, async projectId => {
+      const lists: LocalSearchHit[][] = [];
+      for (const text of texts) lists.push(...await this.searchAnyWords([projectId], text, limit, undefined, filters, signal, true, withGraph));
+      return lists;
+    });
+    return found[0].map((_, index) => byScore(found.map(lists => lists[index]), limit));
+  }
+
+  // What the other searched projects know about the entities behind the best graph hits. Two projects are joined by a shared
+  // paper ID, address or given name, under the rule of the combined graph: one entity of the same kind per project, or no link.
+  private async linkedHits(projectIds: string[], hits: LocalSearchHit[], limit: number, filters?: ResearchSearchFilters, signal?: AbortSignal): Promise<LocalSearchHit[]> {
+    const seeds = new Map<string, EntityRecord>();
+    for (const hit of hits.filter(row => row.kind === 'entity' || row.kind === 'assertion').slice(0, 10)) {
+      const name = hit.kind === 'entity' ? hit.document_id : (await this.store.getAssertion(hit.document_id))?.subject;
+      const entity = name ? await this.store.findEntity(hit.project_ids[0], name) : undefined;
+      if (entity && entity.status !== 'merged') seeds.set(entity.entity_id, entity);
+    }
+    if (!seeds.size) return [];
+    const aliases = new Map<string, EntityAliasRecord[]>();
+    for (const projectId of projectIds) {
+      for (const row of await this.searchRead(['entity-aliases', projectId], () => this.store.listEntityAliases(projectId), signal)) {
+        aliases.set(row.normalized_alias, [...aliases.get(row.normalized_alias) ?? [], row]);
+      }
+    }
+    let kinds: ReturnType<typeof buildSchemaIndex> | undefined;
+    const kindOf = async (entity: EntityRecord): Promise<string> => {
+      kinds ??= buildSchemaIndex([...new Map((await Promise.all(projectIds.map(id => this.store.listOntologyTerms(id)))).flat()
+        .map(term => [term.term_id, term])).values()]);
+      const kind = normalizeEntityName(entity.kind);
+      return kinds.label_keys.get(`entity_type\0${kind}`) ?? kind;
+    };
+    const linked = new Map<string, EntityRecord>();
+    for (const [name, rows] of aliases) {
+      if (new Set(rows.map(row => row.project_id)).size < 2 || !rows.some(row => seeds.has(row.entity_id))) continue;
+      ensureNotAborted(signal);
+      const members = new Map<string, EntityRecord>();
+      for (const id of new Set(rows.map(row => row.entity_id))) {
+        const entity = await this.store.getEntity(id);
+        if (entity && entity.status !== 'merged' && stableIdentityAliases(entity, rows.filter(row => row.entity_id === id)).length) members.set(id, entity);
+      }
+      for (const seed of seeds.values()) {
+        if (!members.has(seed.entity_id)) continue;
+        const kind = await kindOf(seed), same: EntityRecord[] = [];
+        for (const entity of members.values()) if (await kindOf(entity) === kind) same.push(entity);
+        if (new Set(same.map(entity => entity.project_id)).size < same.length) continue;
+        for (const entity of same) if (!seeds.has(entity.entity_id)) linked.set(entity.entity_id, entity);
+      }
+    }
+    const found: LocalSearchHit[] = [];
+    for (const entity of linked.values()) {
+      const graph = await this.searchRead(['graph-words', entity.project_id], () => this.graphWords(entity.project_id), signal);
+      if (!graph) continue;
+      const facts = await this.store.listEntityAssertions(entity), sources: string[] = [];
+      for (const id of new Set(facts.flatMap(fact => fact.evidence_ids))) {
+        const evidence = await this.store.getEvidence(id);
+        if (evidence) sources.push(evidence.source_id);
+      }
+      const order = new Map([...new Set([...sources, ...facts.map(fact => fact.assertion_id), entity.entity_id])].map((id, index) => [id, index]));
+      const nodes = [...graph.nodes, ...graph.fresh?.nodes ?? []].filter(node => node.source_id && order.has(node.source_id))
+        .sort((left, right) => order.get(left.source_id!)! - order.get(right.source_id!)!);
+      found.push(...this.graphNodeHits(nodes, new Set([entity.project_id]), filters, nodes.map((_, row) => ({ row, score: 1 / (row + 1) }))));
+    }
+    return byScore([found, []], limit);
+  }
+
+  private graphNodeFilter(projectIds: Set<string>, filters?: ResearchSearchFilters): (node: GraphNodeRecord) => boolean {
     const assertionContext = cleanAssertionContext(filters?.assertion_context);
-    return rankGraphProjection(projection, query, limit * 5, seeds, node => projectIds.has(node.project_id)
+    return (node) => projectIds.has(node.project_id)
       && matchesScope(filters, `${node.source_id ?? ''} ${node.record_id ?? ''} ${node.label} ${node.text ?? ''}`, node.search_scope)
       && (!assertionContext || (node.kind === 'assertion' && matchesAssertionContext(node.assertion_context, assertionContext)))
-      && (!filters?.kinds?.length || filters.kinds.includes(node.kind)))
-      .slice(0, limit)
-      .map(({ node, score }) => ({
+      && (!filters?.kinds?.length || filters.kinds.includes(node.kind));
+  }
+
+  private graphNodeHits(nodes: GraphNodeRecord[], projectIds: Set<string>, filters: ResearchSearchFilters | undefined,
+    ranked: Array<{ row: number; score: number }>, pagerank: Record<string, number> = {}): LocalSearchHit[] {
+    const allowed = this.graphNodeFilter(projectIds, filters);
+    return ranked.filter(({ row }) => allowed(nodes[row])).map(({ row, score }) => {
+      const node = nodes[row];
+      return {
         document_id: node.source_id ?? node.node_id,
         ...(node.record_id ? { record_id: node.record_id, body_handle: node.record_id } : {}),
         ...(node.revision_id ? { revision_id: node.revision_id } : {}),
@@ -5073,7 +5693,23 @@ export class ResearchService {
           : 'graph' as const,
         retrieval_family: 'graph' as const,
         kind: node.kind,
-      }));
+      };
+    });
+  }
+
+  private graphSearchHits(
+    projection: GraphProjection,
+    query: string,
+    limit: number,
+    projectIds: Set<string>,
+    pagerank: Record<string, number> = {},
+    seeds: string[] = [],
+    filters?: ResearchSearchFilters,
+    ranked?: Array<{ row: number; score: number }>,
+  ): LocalSearchHit[] {
+    if (ranked) return this.graphNodeHits(projection.nodes, projectIds, filters, ranked, pagerank).slice(0, limit);
+    const best = rankGraphProjection(projection, query, limit * 5, seeds, this.graphNodeFilter(projectIds, filters)).slice(0, limit);
+    return this.graphNodeHits(best.map(({ node }) => node), projectIds, filters, best.map(({ score }, row) => ({ row, score })), pagerank);
   }
 
   private async searchCombinedGraph(
@@ -5211,7 +5847,7 @@ export class ResearchService {
     return {
       exact: filterSearchHits(fuseRankedGroups(exactGroups, cappedLimit, 'exact'), filters),
       bm25: filterSearchHits(fuseRankedGroups(bm25Groups, cappedLimit, 'bm25'), filters),
-      vector: filterSearchHits(fuseRankedGroups(vectorGroups, cappedLimit, 'vector'), filters),
+      vector: filterSearchHits(this.fast ? byScore(vectorGroups, cappedLimit) : fuseRankedGroups(vectorGroups, cappedLimit, 'vector'), filters),
       graph: filterSearchHits(fuseRankedGroups(graphGroups, cappedLimit, 'graph'), filters),
       degraded_lanes: [...degradedLanes].sort(),
     };
@@ -5275,7 +5911,12 @@ export class ResearchService {
     const candidateLimit = Math.min(40, cappedLimit * 3);
     const queries = tuneLocalQueries(query, queryVariants);
     const candidateCounts = { exact: 0, bm25: 0, vector: 0, graph: 0, fused: 0 };
-    const lanes = retrievalLanes(filters);
+    const slim = (this.fast || (exp.slimLanes() && this.store.embedded && !includeProjectIds.some(id => id !== projectIdValue)))
+      && !filters?.retrieval_lanes && !filters?.assertion_context;
+    // Files are found once their function texts are written, some time after they were indexed or after an update of this package.
+    // Until then the answer says that code is missing.
+    if (this.fast && (await Promise.all([...new Set([projectIdValue, ...includeProjectIds])].map(id => this.functionTextsReady(id)))).includes(false)) degradedLanes.add('bm25');
+    const lanes: Set<RetrievalLane> = slim ? new Set(['exact', 'vector']) : retrievalLanes(filters);
     const baseLanes = [...lanes].filter((lane) => lane !== 'graph'
       && (lane !== 'vector' || this.embeddings.enabled()));
     const laneRows = queries.map(() => new Map<RetrievalLane, LocalSearchHit[]>());
@@ -5392,7 +6033,7 @@ export class ResearchService {
         vectorWork.then((generated) => generated[index]),
         false,
         controller.signal,
-        filters,
+        slim ? { ...filters, retrieval_lanes: ['exact', 'vector'] } : filters,
         (lane, rows, complete, degraded) => publishLane(index, lane, rows, complete, degraded),
       ), controller.signal);
       for (const lane of baseLanes) publishLane(index, lane, families[lane], true, families.degraded_lanes.includes(lane));
@@ -5425,9 +6066,9 @@ export class ResearchService {
       const seededProjects = new Set(baseFused.flatMap((row) => row.project_ids));
       if (projectIds.length === 1) seededProjects.add(projectIds[0]);
       if (!seededProjects.size) {
-        await this.searchRead(['graph-indexes', projectIds], () => this.store.ensureGraphSearchIndexes(projectIds), controller.signal, false);
+        if (!this.fast) await this.searchRead(['graph-indexes', projectIds], () => this.store.ensureGraphSearchIndexes(projectIds), controller.signal, false);
         const graphSeeds = await this.searchRead(['graph-seeds', projectIds, queries, candidateLimit],
-          () => this.store.searchGraphSeeds(projectIds, queries, candidateLimit), controller.signal, false);
+          () => this.fast ? this.graphSeedProjects(projectIds, queries) : this.store.searchGraphSeeds(projectIds, queries, candidateLimit), controller.signal, false);
         for (const seed of graphSeeds) {
           seededProjects.add(seed.project_id);
           if (seededProjects.size >= 4) break;
@@ -5464,15 +6105,61 @@ export class ResearchService {
       ? filteredGraph.filter((row) => baseKeys.has(row.url || row.document_id))
       : filteredGraph;
     candidateCounts.graph = graphCandidates.length;
+    // Partial keyword matching: one list per content type, on the primary query only.
+    let anyWords: LocalSearchHit[][] = [], linked: LocalSearchHit[] = [];
+    const partialWords = this.fast || slim || exp.anyWords(this.store.compacted), titleFirst = exp.titleBoost() || partialWords;
+    // The same question in the other script, so a Korean question also meets English text by its words.
+    const translated = queryVariants.find(value => HANGUL.test(value) !== HANGUL.test(query));
+    const wordTexts = [query, ...(translated ? [translated] : []),
+      ...queryVariants.filter(value => value !== translated).slice(0, this.fast ? 3 : exp.wordVariants())];
+    if (partialWords && (slim || lanes.has('bm25'))) try {
+      anyWords = await this.laneBudget('bm25', filters, async () => {
+        if (this.fast) return await this.searchProjectsWords(projectIds, wordTexts, exp.anyWordsLimit() ?? candidateLimit, filters, controller.signal, slim || lanes.has('graph'));
+        const lists: LocalSearchHit[][] = [];
+        for (const text of wordTexts) {
+          lists.push(...await this.searchAnyWords(projectIds, text, exp.anyWordsLimit() ?? candidateLimit,
+            lanes.has('graph') && projects.length === 1 ? projects[0] : undefined, filters, controller.signal, this.fast || slim, slim || lanes.has('graph')));
+        }
+        return lists;
+      });
+      if (slim && projectIds.length > 1) linked = await this.laneBudget('graph', filters,
+        () => this.linkedHits(projectIds, anyWords[2], candidateLimit, filters, controller.signal));
+    } catch (error) {
+      if (!isResearchQueryTimeout(error)) throw error;
+      degradedLanes.add(anyWords.length ? 'graph' : 'bm25');
+    }
+    ensureNotAborted(controller.signal);
+    // The word lists stand for the keyword and graph lanes here.
+    if (slim) {
+      candidateCounts.bm25 = anyWords.reduce((sum, rows, index) => sum + (index % 4 === 2 ? 0 : rows.length), 0);
+      const graphHits = [...anyWords.filter((_, index) => index % 4 === 2).flat(), ...linked];
+      candidateCounts.graph = graphHits.length;
+      graphProjectCount = new Set(graphHits.flatMap(row => row.project_ids)).size;
+    }
+    const boundedGroups = queryGroups.flatMap((group) => group.bounded);
+    const expandedGroups = queryGroups.flatMap((group) => group.expanded);
     const boundedFused = fuseRankedGroups([
-      ...queryGroups.flatMap((group) => group.bounded),
+      ...boundedGroups,
       graphCandidates.slice(0, cappedLimit),
-    ], cappedLimit);
+    ], cappedLimit, undefined, [...boundedGroups.map(() => 1), exp.graphWeight()]);
     const expandedFused = fuseRankedGroups([
-      ...queryGroups.flatMap((group) => group.expanded),
+      ...expandedGroups,
       graphCandidates,
-    ], candidateLimit);
-    const fused = preserveBoundedCandidates(boundedFused, expandedFused, candidateLimit);
+    ], candidateLimit, undefined, [...expandedGroups.map(() => 1), exp.graphWeight()]);
+    const share = 1 / Math.max(1, queryGroups.length - 1);
+    const supplied = new Set(queryVariants.map(normalizeEntityName));
+    const groupWeight = (index: number): number => index === 0 || queries[index] === translated ? 1
+      : share * (supplied.has(normalizeEntityName(queries[index])) ? 1 : exp.fragmentWeight(this.fast || slim || this.store.compacted));
+    const fused = exactTitleFirst(query, partialWords ? fuseWeighted([
+      // Slim search: the vector list counts double, because no other list bridges different wording.
+      ...queryGroups.flatMap((group, index) => group.expanded.map((rows, lane) => ({ rows, weight: groupWeight(index) * ((this.fast || slim) && lane === 2 ? 2 : 1) }))),
+      { rows: graphCandidates, weight: exp.graphWeight() },
+      { rows: linked, weight: 1 },
+      // Equal weights on purpose: a higher code weight won on 50 questions and lost on 163 unseen ones.
+      ...anyWords.map((rows, index) => ({ rows: filterSearchHits(rows, filters),
+        weight: (Math.floor(index * wordTexts.length / anyWords.length) < (translated ? 2 : 1) ? 2 : exp.wordVariantWeight())
+          * ((this.fast || slim) && index % 4 === 3 ? 2 : 1) })),
+    ], candidateLimit, this.fast || slim ? 5 : 10) : preserveBoundedCandidates(boundedFused, expandedFused, candidateLimit), titleFirst);
     candidateCounts.fused = fused.length;
     partialResults = fused.slice(0, cappedLimit);
     const retrieved = performance.now();
@@ -5481,6 +6168,7 @@ export class ResearchService {
     const completedLanes: RetrievalLane[] = [
       ...this.queryStates.get(requestId)!.completed_lanes,
       ...(lanes.has('graph') && !degradedLanes.has('graph') ? ['graph' as const] : []),
+      ...(slim ? (['bm25', 'graph'] as const).filter(lane => !degradedLanes.has('bm25') && !degradedLanes.has(lane)) : []),
     ];
     this.setQueryState({
       ...this.queryStates.get(requestId)!,
@@ -5489,12 +6177,12 @@ export class ResearchService {
       degraded_lanes: [...degradedLanes].sort(),
       updated_at: new Date().toISOString(),
     });
-    const shouldRerank = rerank && lanes.has('vector') && Boolean(vectors[0]?.length) && fused.length >= 2;
+    const shouldRerank = rerank && !slim && lanes.has('vector') && Boolean(vectors[0]?.length) && fused.length >= 2;
     if (shouldRerank) reranker = 'local_vector';
-    const results = shouldRerank
+    const results = exactTitleFirst(query, shouldRerank
       ? await this.searchRead(['rerank'],
         () => this.rerankCandidates(query, fused, cappedLimit, vectors[0]), controller.signal, false)
-      : fused.slice(0, cappedLimit);
+      : fused.slice(0, cappedLimit), titleFirst);
     const reranked = performance.now();
     const result = {
       request_id: requestId,
@@ -5504,7 +6192,7 @@ export class ResearchService {
       ...(includePreRerank ? { pre_rerank_results: fused.slice(0, cappedLimit) } : {}),
       partial: degradedLanes.size > 0,
       completed_lanes: completedLanes,
-      graph_project_count: projects.length,
+      graph_project_count: graphProjectCount,
       degraded_lanes: [...degradedLanes].sort(),
       timings: queryTimings(reranked),
       candidate_counts: candidateCounts,

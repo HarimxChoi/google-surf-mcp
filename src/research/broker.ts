@@ -55,6 +55,7 @@ export const RESEARCH_BROKER_METHODS = new Set([
   'previewProjectImport',
   'projectReadiness',
   'resumeJob',
+  'requeueJobs',
   'cancelJob',
   'cancelQuery',
   'mergeEntities',
@@ -135,12 +136,14 @@ export interface ResearchBrokerConfig {
   vectorBatchSize?: number;
   storageEnvironment?: Record<string, string>;
   vectorBackend?: 'hnsw' | 'exhaustive' | 'compact';
+  fastSearch?: boolean;
   repositoryAuto?: boolean;
   repositoryMaxSourceBytes?: number;
   repositoryMaxSourceFiles?: number;
   idleMs: number;
   readConcurrency: number;
   queryTimeoutMs: number;
+  openTimeoutMs?: number;
   graphCacheMaxBytes?: number;
   workerSoftMemoryBytes?: number;
 }
@@ -212,6 +215,7 @@ export function researchBrokerConfigHash(config: ResearchBrokerConfig): string {
     databaseName: stable.databaseName ?? 'research',
     vectorModel: stable.vectorModel ?? '',
     vectorBackend: stable.vectorBackend ?? 'hnsw',
+    fastSearch: stable.fastSearch !== false,
   })).digest('hex');
 }
 
@@ -553,11 +557,13 @@ export function createSharedResearchService(
     vectorBatchSize: options.vectorBatchSize,
     storageEnvironment: embeddedStorageEnvironment(),
     vectorBackend: options.vectorBackend,
+    fastSearch: options.fastSearch,
     repositoryAuto: options.repositoryAuto,
     repositoryMaxSourceBytes: options.repositoryMaxSourceBytes,
     repositoryMaxSourceFiles: options.repositoryMaxSourceFiles,
     graphCacheMaxBytes: options.graphCacheMaxBytes,
     queryTimeoutMs: options.queryTimeoutMs ?? DEFAULT_RESEARCH_QUERY_TIMEOUT_MS,
+    openTimeoutMs: options.openTimeoutMs,
     idleMs: clientOptions.idleMs ?? 60_000,
     readConcurrency: clientOptions.readConcurrency ?? 4,
     workerSoftMemoryBytes: clientOptions.workerSoftMemoryBytes,
