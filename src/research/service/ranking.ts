@@ -1,21 +1,32 @@
-import type { LocalSearchHit } from '../contracts.js';
+import type { LocalSearchHit, ResearchSearchFilters } from '../contracts.js';
 import { normalizeEntityName } from '../entities.js';
+import { filterSearchHits } from './queries.js';
+
+// The word lists of one wording: documents, files, graph records and functions.
+export const WORD_LISTS = 4, GRAPH_WORDS = 2, FUNCTION_WORDS = 3;
+const VECTOR_LANE = 2;
+
+export interface SearchParts {
+  // For every wording its lists by exact name, all words, vector and graph.
+  groups: LocalSearchHit[][][];
+  graph: LocalSearchHit[];
+  words: LocalSearchHit[][];
+  linked: LocalSearchHit[];
+}
 
 export function fuseRankedGroups(
   groups: LocalSearchHit[][],
   limit: number,
   family?: LocalSearchHit['retrieval_family'],
-  weights?: number[],
 ): LocalSearchHit[] {
   const ranked = new Map<string, { row: LocalSearchHit; score: number; order: number }>();
   let order = 0;
-  for (const [groupIndex, rows] of groups.entries()) {
-    const groupWeight = weights?.[groupIndex] ?? 1;
+  for (const rows of groups) {
     rows.forEach((row, index) => {
       const key = row.url || row.document_id;
       const roleWeight = row.role === 'inventory' ? 0.75
         : row.role === 'method' || row.role === 'result' ? 1.1 : 1;
-      const contribution = groupWeight * roleWeight / (60 + index + 1);
+      const contribution = roleWeight / (60 + index + 1);
       const existing = ranked.get(key);
       if (existing) {
         existing.score += contribution;
@@ -48,14 +59,14 @@ export function fuseRankedGroups(
     }));
 }
 
-// Weighted reciprocal rank fusion that joins the same item found under its document, record or page address.
 // For lists whose scores mean the same: cosine similarity, or word scores of the same kind of text.
 export function byScore(groups: LocalSearchHit[][], limit: number): LocalSearchHit[] {
   return groups.length === 1 ? groups[0].slice(0, limit)
     : groups.flat().sort((left, right) => (right.score ?? 0) - (left.score ?? 0)).slice(0, limit);
 }
 
-export function fuseWeighted(groups: Array<{ rows: LocalSearchHit[]; weight: number }>, limit: number, k = 10): LocalSearchHit[] {
+// Weighted reciprocal rank fusion that joins the same item found under its document, record or page address.
+function fuseWeighted(groups: Array<{ rows: LocalSearchHit[]; weight: number }>, limit: number, k = 10): LocalSearchHit[] {
   type Entry = { row: LocalSearchHit; score: number; order: number };
   const entries: Entry[] = [], owner = new Map<string, Entry>();
   for (const { rows, weight } of groups) {
@@ -99,4 +110,29 @@ export function preserveBoundedCandidates(
     if (selected.length >= limit) break;
   }
   return selected;
+}
+
+// One ranking from the lists of all wordings and lanes. The question itself and its translation count most.
+export function fuseCandidates(
+  plan: { query: string; queries: string[]; supplied: string[]; translated?: string; wordTexts: string[]; wordLists: boolean; limit: number; candidateLimit: number; filters?: ResearchSearchFilters },
+  { groups, graph, words, linked }: SearchParts, fast: boolean,
+): LocalSearchHit[] {
+  const { limit, candidateLimit, translated } = plan;
+  if (!plan.wordLists) {
+    const lists = [...groups.flat(), graph];
+    return preserveBoundedCandidates(fuseRankedGroups(lists.map(rows => rows.slice(0, limit)), limit), fuseRankedGroups(lists, candidateLimit), candidateLimit);
+  }
+  const share = 1 / Math.max(1, groups.length - 1), supplied = new Set(plan.supplied.map(normalizeEntityName));
+  // The other wordings share the weight of one list. Names taken from the question itself count a quarter of that.
+  const queryWeight = (index: number): number => index === 0 || plan.queries[index] === translated ? 1
+    : share * (supplied.has(normalizeEntityName(plan.queries[index])) ? 1 : 0.25);
+  const textWeight = (index: number): number => Math.floor(index * plan.wordTexts.length / words.length) < (translated ? 2 : 1) ? 2 : 1;
+  return exactTitleFirst(plan.query, fuseWeighted([
+    // In fast search the vector list counts double, because no other list bridges different wording.
+    ...groups.flatMap((lists, index) => lists.map((rows, lane) => ({ rows, weight: queryWeight(index) * (fast && lane === VECTOR_LANE ? 2 : 1) }))),
+    { rows: graph, weight: 1 },
+    { rows: linked, weight: 1 },
+    // Functions count as much as documents and graph records together; a higher weight won on 50 questions and lost on 163 unseen ones.
+    ...words.map((rows, index) => ({ rows: filterSearchHits(rows, plan.filters), weight: textWeight(index) * (fast && index % WORD_LISTS === FUNCTION_WORDS ? 2 : 1) })),
+  ], candidateLimit, fast ? 5 : 10), true);
 }

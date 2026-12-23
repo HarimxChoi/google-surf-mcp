@@ -10,8 +10,9 @@ import { embeddingContract, LocalEmbeddingModel, type EmbeddingProvider } from '
 import { embeddedStorageEnvironment } from '../resources.js';
 import { GitHubClient, type RepositoryClient } from '../github.js';
 import { ResearchStore } from '../store.js';
-import { type ResearchServiceOptions, type ResearchServiceStatus, type ResearchQueryState, type ResearchPassiveStatus, type ResearchStatusObservation } from './types.js';
+import { type ResearchServiceOptions, type ResearchServiceStatus, type ResearchPassiveStatus, type ResearchStatusObservation } from './types.js';
 import { cleanProjectId, cleanText } from './common.js';
+import { QueryStates } from './queryRun.js';
 
 let surrealRuntimeVersions: Pick<ResearchPassiveStatus['runtime'], 'surrealdb_node' | 'surrealdb_engine'> | undefined;
 
@@ -63,8 +64,7 @@ export abstract class ServiceCore {
   protected readonly fast: boolean;
   protected readonly repositoryClient: RepositoryClient;
   protected readonly repositoryJobs = new Set<string>();
-  protected readonly queryStates = new Map<string, ResearchQueryState>();
-  protected readonly queryControllers = new Map<string, AbortController>();
+  protected readonly queries = new QueryStates();
   protected drainRequested = false;
   private jobHealth?: JobHealth;
   // Scheduled index passes per project; the graph waits for them.
@@ -231,7 +231,7 @@ export abstract class ServiceCore {
 
   private async runScheduled(operation: () => Promise<unknown>, whenDraining: () => Promise<unknown>): Promise<unknown> {
     await new Promise((resolve) => setTimeout(resolve, 100));
-    while (!this.drainRequested && (this.queryControllers.size || this.searchReads.size)) {
+    while (!this.drainRequested && (this.queries.running || this.searchReads.size)) {
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
     this.activeBackgroundJobs++;

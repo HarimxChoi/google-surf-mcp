@@ -1,47 +1,43 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type { LocalSearchFamilies, LocalSearchHit, ProjectRecord, ResearchSearchFilters } from '../contracts.js';
 import { embeddingIndexKey, validateEmbeddingBatch } from '../dense.js';
-import { normalizeEntityName } from '../entities.js';
-import { queryResponseDeadlineMs, ResearchQueryInterrupted, waitForQuery } from '../queryControl.js';
-import { type ResearchQueryState, type ResearchSearchBatchResult, type RetrievalLane } from './types.js';
+import { queryResponseDeadlineMs, waitForQuery } from '../queryControl.js';
 import { cleanText, ensureNotAborted, mapConcurrent } from './common.js';
-import { filterSearchHits, tuneLocalQueries, retrievalLanes, isResearchQueryTimeout, HANGUL } from './queries.js';
-import { fuseRankedGroups, fuseWeighted, exactTitleFirst, preserveBoundedCandidates } from './ranking.js';
+import { filterSearchHits, HANGUL, isResearchQueryTimeout, retrievalLanes, tuneLocalQueries } from './queries.js';
+import { QueryRun } from './queryRun.js';
+import { exactTitleFirst, fuseCandidates, fuseRankedGroups, GRAPH_WORDS, preserveBoundedCandidates, WORD_LISTS, type SearchParts } from './ranking.js';
 import { ServiceRerank } from './rerank.js';
+import type { ResearchQueryState, ResearchSearchBatchResult, RetrievalLane } from './types.js';
 
-// SEARCH
+// What one question searches, decided before anything runs.
+interface SearchPlan {
+  projectId: string;
+  otherProjectIds: string[];
+  projectIds: string[];
+  query: string;
+  // The question, its other wordings and names found in it: searched by exact name and by vector.
+  queries: string[];
+  // The wordings that are also searched by their words. `translated` is the one in the other script,
+  // so a Korean question also meets English text by its words.
+  wordTexts: string[];
+  translated?: string;
+  supplied: string[];
+  filters?: ResearchSearchFilters;
+  limit: number;
+  candidateLimit: number;
+  lanes: Set<RetrievalLane>;
+  baseLanes: RetrievalLane[];
+  // The default: exact names, vectors and word lists. The word lists stand for the keyword and graph lanes.
+  standard: boolean;
+  // Lists of texts that hold some of the words. Without them a text must hold all words.
+  wordLists: boolean;
+}
+
+// Answers a question from stored knowledge.
 export abstract class ServiceSearch extends ServiceRerank {
-  queryStatus(requestId: string): ResearchQueryState {
-    const state = this.queryStates.get(cleanText(requestId, 'request_id', 200));
-    if (!state) throw new Error('query request_id not found; provide the caller-supplied request_id');
-    return { ...state, project_ids: [...state.project_ids], completed_lanes: [...state.completed_lanes], degraded_lanes: [...state.degraded_lanes] };
-  }
+  queryStatus(requestId: string): ResearchQueryState { return this.queries.status(requestId); }
 
-  cancelQuery(requestId: string, reason?: string): ResearchQueryState {
-    const id = cleanText(requestId, 'request_id', 200);
-    const state = this.queryStates.get(id);
-    if (!state) throw new Error('query request_id not found; provide the caller-supplied request_id');
-    if (state.status !== 'running' && state.status !== 'cancel_requested') return this.queryStatus(id);
-    const updated: ResearchQueryState = {
-      ...state,
-      status: 'cancel_requested',
-      updated_at: new Date().toISOString(),
-      cancel_reason: reason?.trim().slice(0, 500) || 'caller_requested',
-    };
-    this.queryStates.set(id, updated);
-    this.queryControllers.get(id)?.abort();
-    return this.queryStatus(id);
-  }
-
-  private setQueryState(state: ResearchQueryState): void {
-    this.queryStates.set(state.request_id, state);
-    if (this.queryStates.size <= 100) return;
-    for (const [requestId, candidate] of this.queryStates) {
-      if (candidate.status === 'running' || candidate.status === 'cancel_requested') continue;
-      this.queryStates.delete(requestId);
-      if (this.queryStates.size <= 100) break;
-    }
-  }
+  cancelQuery(requestId: string, reason?: string): ResearchQueryState { return this.queries.cancel(requestId, reason); }
 
   // Stored knowledge for a live web search: the ranking of project_memory_search, split by how each item was found.
   // `searchFamilies` would build the combined graph of all projects first.
@@ -98,11 +94,11 @@ export abstract class ServiceSearch extends ServiceRerank {
   }
 
   private async searchBatchInContext(
-    projectIdValue: string,
+    projectId: string,
     query: string,
     queryVariants: string[],
     limit: number,
-    includeProjectIds: string[] = [],
+    otherProjectIds: string[] = [],
     signal?: AbortSignal,
     filters?: ResearchSearchFilters,
     rerank = true,
@@ -110,354 +106,168 @@ export abstract class ServiceSearch extends ServiceRerank {
     requestIdValue?: string,
     responseDeadlineMs?: number,
   ): Promise<ResearchSearchBatchResult> {
-    const started = performance.now();
-    const requestId = requestIdValue ? cleanText(requestIdValue, 'request_id', 200) : randomUUID();
-    const degradedLanes = new Set<RetrievalLane>();
-    const cappedLimit = Math.min(Math.max(limit, 1), 20);
-    const candidateLimit = Math.min(40, cappedLimit * 3);
-    const queries = tuneLocalQueries(query, queryVariants);
-    const candidateCounts = { exact: 0, bm25: 0, vector: 0, graph: 0, fused: 0 };
-    const slim = this.fast && !filters?.retrieval_lanes && !filters?.assertion_context;
+    const started = performance.now(), id = requestIdValue ? cleanText(requestIdValue, 'request_id', 200) : randomUUID();
+    const plan = this.planSearch(projectId, query, queryVariants, limit, otherProjectIds, filters), degraded = new Set<RetrievalLane>();
     // Files are found once their function texts are written, some time after they were indexed or after an update of this package.
     // Until then the answer says that code is missing.
-    if (this.fast && (await Promise.all([...new Set([projectIdValue, ...includeProjectIds])].map(id => this.functionTextsReady(id)))).includes(false)) degradedLanes.add('bm25');
-    const lanes: Set<RetrievalLane> = slim ? new Set(['exact', 'vector']) : retrievalLanes(filters);
-    const baseLanes = [...lanes].filter((lane) => lane !== 'graph'
-      && (lane !== 'vector' || this.embeddings.enabled()));
-    const laneRows = queries.map(() => new Map<RetrievalLane, LocalSearchHit[]>());
-    const finishedLanes = queries.map(() => new Set<RetrievalLane>());
-    let partialResults: LocalSearchHit[] = [];
-    let graphProjectCount = 0;
-    let embeddingFinishedAt = started;
-    let embeddingPending = false;
-    let retrievalFinishedAt = started;
-    let retrievalComplete = false;
-    let reranker: 'rrf_only' | 'local_vector' = 'rrf_only';
-    const queryTimings = (stopped: number) => {
-      const retrievalEnd = retrievalComplete ? retrievalFinishedAt : stopped;
-      const embeddingEnd = Math.min(embeddingPending ? retrievalEnd : embeddingFinishedAt, retrievalEnd);
-      // Non-overlapping wall-clock partitions; retrieval can run during embedding.
-      return {
-        embedding_ms: embeddingEnd - started,
-        retrieval_ms: retrievalEnd - embeddingEnd,
-        rerank_ms: stopped - retrievalEnd,
-      };
-    };
-    const existingState = this.queryStates.get(requestId);
-    if (existingState?.status === 'running' || existingState?.status === 'cancel_requested') {
-      throw new Error(`query request_id already active: ${requestId}`);
-    }
-    const controller = new AbortController();
-    const cancelFromCaller = () => {
-      const state = this.queryStates.get(requestId);
-      if (state?.status === 'running') this.setQueryState({
-        ...state, status: 'cancel_requested', cancel_reason: 'caller_cancelled', updated_at: new Date().toISOString(),
-      });
-      controller.abort();
-    };
-    signal?.addEventListener('abort', cancelFromCaller, { once: true });
-    if (signal?.aborted) controller.abort();
-    const deadlineMs = queryResponseDeadlineMs(responseDeadlineMs);
-    const deadlineTimer = deadlineMs === undefined ? undefined : setTimeout(() => {
-      const state = this.queryStates.get(requestId);
-      if (state?.status === 'running') {
-        this.setQueryState({
-          ...state,
-          status: 'cancel_requested',
-          updated_at: new Date().toISOString(),
-          cancel_reason: 'response_deadline',
-        });
-      }
-      controller.abort();
-    }, deadlineMs);
-    deadlineTimer?.unref();
-    const projectIds = [...new Set([projectIdValue, ...includeProjectIds])];
-    const startedAt = new Date().toISOString();
-    this.queryControllers.set(requestId, controller);
-    this.setQueryState({
-      request_id: requestId,
-      project_ids: projectIds,
-      query_hash: createHash('sha256').update(query).digest('hex'),
-      status: 'running',
-      phase: 'retrieval',
-      completed_lanes: [],
-      degraded_lanes: [],
-      started_at: startedAt,
-      updated_at: startedAt,
-      ...(deadlineMs !== undefined ? { deadline_ms: deadlineMs } : {}),
-    });
-    const publishLane = (index: number, lane: RetrievalLane, rows: LocalSearchHit[], complete: boolean, degraded: boolean) => {
-      if (controller.signal.aborted || this.queryStates.get(requestId)?.status !== 'running') return;
-      laneRows[index].set(lane, rows);
-      if (complete) finishedLanes[index].add(lane);
-      if (degraded) degradedLanes.add(lane);
-      for (const family of baseLanes) {
-        candidateCounts[family] = laneRows.reduce((sum, group) => sum + (group.get(family)?.length ?? 0), 0);
-      }
-      const groups = laneRows.flatMap((group) => baseLanes.map((family) => group.get(family) ?? []));
-      const expanded = fuseRankedGroups(groups, candidateLimit);
-      partialResults = preserveBoundedCandidates(
-        fuseRankedGroups(groups.map((rows) => rows.slice(0, cappedLimit)), cappedLimit), expanded, candidateLimit,
-      ).slice(0, cappedLimit);
-      candidateCounts.fused = expanded.length;
-      this.setQueryState({
-        ...this.queryStates.get(requestId)!,
-        completed_lanes: baseLanes.filter((family) => !degradedLanes.has(family)
-          && finishedLanes.every((group) => group.has(family))),
-        degraded_lanes: [...degradedLanes].sort(), updated_at: new Date().toISOString(),
-      });
-    };
+    if (this.fast && (await Promise.all(plan.projectIds.map(project => this.functionTextsReady(project)))).includes(false)) degraded.add('bm25');
+    const run = new QueryRun(this.queries, { ...plan, id, degraded, started, deadlineMs: queryResponseDeadlineMs(responseDeadlineMs), signal });
     try {
-    ensureNotAborted(controller.signal);
-    let vectors: Array<number[] | undefined> = queries.map(() => undefined);
-    embeddingPending = lanes.has('vector') && this.embeddings.enabled();
-    const vectorWork = embeddingPending
-      ? this.searchRead(['query-embeddings', queries], async () => {
+      ensureNotAborted(run.signal);
+      const { groups, queryVector } = await this.searchBaseLanes(run, plan);
+      const bounded = fuseRankedGroups(groups.flatMap(lists => lists.map(rows => rows.slice(0, plan.limit))), plan.limit);
+      const base = fuseRankedGroups(groups.flat(), plan.candidateLimit);
+      run.partial = preserveBoundedCandidates(bounded, base, plan.candidateLimit).slice(0, plan.limit);
+      ensureNotAborted(run.signal);
+      run.update({ phase: plan.lanes.has('graph') ? 'graph' : 'retrieval' });
+      const graph = await this.searchGraphLane(run, plan, bounded, base);
+      ensureNotAborted(run.signal);
+      const words = await this.searchWordLists(run, plan, graph.projects);
+      ensureNotAborted(run.signal);
+      const fused = this.mergeParts(run, plan, base, { groups, graph: graph.hits, ...words });
+      run.partial = fused.slice(0, plan.limit);
+      run.retrievalFinished();
+      run.update({ phase: 'rerank', completed_lanes: [
+        ...this.queries.status(id).completed_lanes,
+        ...(plan.lanes.has('graph') && !run.degraded.has('graph') ? ['graph' as const] : []),
+        ...(plan.standard ? (['bm25', 'graph'] as const).filter(lane => !run.degraded.has('bm25') && !run.degraded.has(lane)) : []),
+      ] });
+      let results = fused.slice(0, plan.limit);
+      if (rerank && !plan.standard && plan.lanes.has('vector') && queryVector?.length && fused.length >= 2) {
+        run.reranker = 'local_vector';
+        results = await this.searchRead(['rerank'], () => this.rerankCandidates(query, fused, plan.limit, queryVector), run.signal, false);
+      }
+      return run.finish(exactTitleFirst(query, results, plan.wordLists), includePreRerank ? fused.slice(0, plan.limit) : undefined);
+    } catch (error) {
+      return run.stop(error);
+    } finally {
+      run.close();
+    }
+  }
+
+  private planSearch(projectId: string, query: string, queryVariants: string[], limit: number, otherProjectIds: string[], filters?: ResearchSearchFilters): SearchPlan {
+    const cappedLimit = Math.min(Math.max(limit, 1), 20), standard = this.fast && !filters?.retrieval_lanes && !filters?.assertion_context;
+    const lanes: Set<RetrievalLane> = standard ? new Set(['exact', 'vector']) : retrievalLanes(filters);
+    const translated = queryVariants.find(value => HANGUL.test(value) !== HANGUL.test(query));
+    return {
+      projectId, otherProjectIds, projectIds: [...new Set([projectId, ...otherProjectIds])], query, translated, supplied: queryVariants, filters, lanes, standard,
+      queries: tuneLocalQueries(query, queryVariants),
+      wordTexts: [query, ...(translated ? [translated] : []), ...queryVariants.filter(value => value !== translated).slice(0, this.fast ? 3 : 0)],
+      limit: cappedLimit,
+      candidateLimit: Math.min(40, cappedLimit * 3),
+      baseLanes: [...lanes].filter(lane => lane !== 'graph' && (lane !== 'vector' || this.embeddings.enabled())),
+      wordLists: this.fast || this.store.compacted,
+    };
+  }
+
+  // Every wording by exact name, words and vector. `groups` has the lists of one wording in the order exact, bm25, vector, graph.
+  private async searchBaseLanes(run: QueryRun, plan: SearchPlan): Promise<{ groups: LocalSearchHit[][][]; queryVector?: number[] }> {
+    const { queries, filters } = plan;
+    let vectors: Array<number[] | undefined> = queries.map(() => undefined), vectorWork = Promise.resolve(vectors);
+    if (plan.lanes.has('vector') && this.embeddings.enabled()) {
+      run.embeddingStarted();
+      vectorWork = this.searchRead(['query-embeddings', queries], async () => {
         embeddingIndexKey(this.embeddings);
         const generated = this.embeddings.embedQueries ? await this.embeddings.embedQueries(queries)
-          : await Promise.all(queries.map((value) => this.embeddings.embedQuery(value)));
+          : await Promise.all(queries.map(value => this.embeddings.embedQuery(value)));
         validateEmbeddingBatch(generated, queries.length);
         return generated;
-      }, controller.signal)
-        .then((generated) => { if (!controller.signal.aborted) vectors = generated; return generated; })
+      }, run.signal)
+        .then((generated: Array<number[] | undefined>) => { if (!run.signal.aborted) vectors = generated; return generated; })
         .catch(() => vectors)
-        .finally(() => {
-          if (!controller.signal.aborted) {
-            embeddingFinishedAt = performance.now();
-            embeddingPending = false;
-          }
-        })
-      : Promise.resolve(vectors);
-    const queryGroups = await mapConcurrent(queries, 2, async (value, index) => {
-      ensureNotAborted(controller.signal);
+        .finally(() => run.embeddingFinished());
+    }
+    const groups = await mapConcurrent(queries, 2, async (value, index) => {
+      ensureNotAborted(run.signal);
       const families = await waitForQuery(this.searchFamilies(
-        projectIdValue,
-        value,
-        candidateLimit,
-        includeProjectIds,
-        vectorWork.then((generated) => generated[index]),
-        false,
-        controller.signal,
-        slim ? { ...filters, retrieval_lanes: ['exact', 'vector'] } : filters,
-        (lane, rows, complete, degraded) => publishLane(index, lane, rows, complete, degraded),
-      ), controller.signal);
-      for (const lane of baseLanes) publishLane(index, lane, families[lane], true, families.degraded_lanes.includes(lane));
-      const groups = [families.exact, families.bm25, families.vector, families.graph];
-      return {
-        bounded: groups.map((rows) => rows.slice(0, cappedLimit)),
-        expanded: groups,
-      };
+        plan.projectId, value, plan.candidateLimit, plan.otherProjectIds,
+        vectorWork.then(generated => generated[index]), false, run.signal,
+        plan.standard ? { ...filters, retrieval_lanes: ['exact', 'vector'] } : filters,
+        (lane, rows, complete, degraded) => run.publishLane(index, lane, rows, complete, degraded),
+      ), run.signal);
+      for (const lane of plan.baseLanes) run.publishLane(index, lane, families[lane], true, families.degraded_lanes.includes(lane));
+      return [families.exact, families.bm25, families.vector, families.graph];
     });
-    const boundedBaseFused = fuseRankedGroups(
-      queryGroups.flatMap((group) => group.bounded),
-      cappedLimit,
-    );
-    const baseFused = fuseRankedGroups(
-      queryGroups.flatMap((group) => group.expanded),
-      candidateLimit,
-    );
-    partialResults = preserveBoundedCandidates(boundedBaseFused, baseFused, candidateLimit).slice(0, cappedLimit);
-    ensureNotAborted(controller.signal);
-    this.setQueryState({
-      ...this.queryStates.get(requestId)!,
-      phase: lanes.has('graph') ? 'graph' : 'retrieval',
-      degraded_lanes: [...degradedLanes].sort(),
-      updated_at: new Date().toISOString(),
-    });
-    let projects: ProjectRecord[] = [];
-    let graph: LocalSearchHit[] = [];
-    if (lanes.has('graph')) try {
+    return { groups, queryVector: vectors[0] };
+  }
+
+  // Related records by the links between them, starting from what the other lanes found. Only when the graph lane is searched by itself.
+  private async searchGraphLane(run: QueryRun, plan: SearchPlan, bounded: LocalSearchHit[], base: LocalSearchHit[]): Promise<{ hits: LocalSearchHit[]; projects: ProjectRecord[] }> {
+    const { query, queries, filters, candidateLimit } = plan, found = { hits: [] as LocalSearchHit[], projects: [] as ProjectRecord[] };
+    if (!plan.lanes.has('graph')) return found;
+    try {
       await this.laneBudget('graph', filters, async () => {
-      const seededProjects = new Set(baseFused.flatMap((row) => row.project_ids));
-      if (projectIds.length === 1) seededProjects.add(projectIds[0]);
-      if (!seededProjects.size) {
-        if (!this.fast) await this.searchRead(['graph-indexes', projectIds], () => this.store.ensureGraphSearchIndexes(projectIds), controller.signal, false);
-        const graphSeeds = await this.searchRead(['graph-seeds', projectIds, queries, candidateLimit],
-          () => this.fast ? this.graphSeedProjects(projectIds, queries) : this.store.searchGraphSeeds(projectIds, queries, candidateLimit), controller.signal, false);
-        for (const seed of graphSeeds) {
-          seededProjects.add(seed.project_id);
-          if (seededProjects.size >= 4) break;
-        }
-        if (!seededProjects.size) {
-          for (const projectId of await this.searchRead(['memory-seeds', projectIds, queries],
-            () => this.store.searchMemorySeedProjects(projectIds, queries, 4), controller.signal, false)) {
-            seededProjects.add(projectId);
-          }
-        }
-      }
-      const selectedProjects = projectIds.filter((projectId) => seededProjects.has(projectId)).slice(0, 4);
-      const linkedProjects = await this.searchRead(['linked-projects', selectedProjects, projectIds],
-        () => this.store.linkedProjectIds(selectedProjects, projectIds, Math.max(0, 4 - selectedProjects.length)), controller.signal, false);
-      const graphProjectIds = [...selectedProjects, ...linkedProjects].slice(0, 4);
-      projects = await Promise.all(graphProjectIds.map((projectId) => this.searchRead(
-        ['project', projectId], () => this.ensureProject(projectId), controller.signal, false,
-      )));
-      graphProjectCount = projects.length;
-      graph = !projects.length ? [] : await this.searchRead(['batch-graph', projects, queries, candidateLimit, filters,
-        boundedBaseFused.map((hit) => [hit.document_id, hit.url])],
-        () => projects.length > 1
-          ? this.searchCombinedGraph(projects, query, candidateLimit, boundedBaseFused, queries.slice(1), filters)
-          : this.searchMaterializedGraph(projects[0], query, candidateLimit, boundedBaseFused, queries.slice(1), filters), controller.signal);
+        const ids = await this.graphLaneProjects(plan, base, run.signal);
+        const projects = await Promise.all(ids.map(id => this.searchRead(['project', id], () => this.ensureProject(id), run.signal, false)));
+        found.projects = projects;
+        run.graphProjects = projects.length;
+        if (projects.length) found.hits = await this.searchRead(['batch-graph', projects, queries, candidateLimit, filters, bounded.map(hit => [hit.document_id, hit.url])],
+          () => projects.length > 1
+            ? this.searchCombinedGraph(projects, query, candidateLimit, bounded, queries.slice(1), filters)
+            : this.searchMaterializedGraph(projects[0], query, candidateLimit, bounded, queries.slice(1), filters), run.signal);
       });
     } catch (error) {
       if (!isResearchQueryTimeout(error)) throw error;
-      degradedLanes.add('graph');
+      run.degraded.add('graph');
     }
-    ensureNotAborted(controller.signal);
-    const baseKeys = new Set(baseFused.map((row) => row.url || row.document_id));
-    const filteredGraph = filterSearchHits(graph, filters);
-    const graphCandidates = !this.embeddings.enabled() && baseKeys.size
-      ? filteredGraph.filter((row) => baseKeys.has(row.url || row.document_id))
-      : filteredGraph;
-    candidateCounts.graph = graphCandidates.length;
-    // Partial keyword matching: one list per content type, on the primary query only.
-    let anyWords: LocalSearchHit[][] = [], linked: LocalSearchHit[] = [];
-    const partialWords = this.fast || this.store.compacted;
-    // The same question in the other script, so a Korean question also meets English text by its words.
-    const translated = queryVariants.find(value => HANGUL.test(value) !== HANGUL.test(query));
-    const wordTexts = [query, ...(translated ? [translated] : []),
-      ...queryVariants.filter(value => value !== translated).slice(0, this.fast ? 3 : 0)];
-    if (partialWords && (slim || lanes.has('bm25'))) try {
-      anyWords = await this.laneBudget('bm25', filters, async () => {
-        if (this.fast) return await this.searchProjectsWords(projectIds, wordTexts, candidateLimit, filters, controller.signal, slim || lanes.has('graph'));
-        const lists: LocalSearchHit[][] = [];
-        for (const text of wordTexts) {
-          lists.push(...await this.searchAnyWords(projectIds, text, candidateLimit,
-            lanes.has('graph') && projects.length === 1 ? projects[0] : undefined, filters, controller.signal));
-        }
-        return lists;
-      });
-      if (slim && projectIds.length > 1) linked = await this.laneBudget('graph', filters,
-        () => this.linkedHits(projectIds, anyWords[2], candidateLimit, filters, controller.signal));
+    return found;
+  }
+
+  // At most four projects: those the other lanes found something in, else those whose graph or memory knows the words, and projects linked to them.
+  private async graphLaneProjects({ projectIds, queries, candidateLimit }: SearchPlan, base: LocalSearchHit[], signal: AbortSignal): Promise<string[]> {
+    const seeded = new Set(base.flatMap(row => row.project_ids));
+    if (projectIds.length === 1) seeded.add(projectIds[0]);
+    if (!seeded.size) {
+      if (!this.fast) await this.searchRead(['graph-indexes', projectIds], () => this.store.ensureGraphSearchIndexes(projectIds), signal, false);
+      const seeds: Array<{ project_id: string }> = await this.searchRead(['graph-seeds', projectIds, queries, candidateLimit],
+        () => this.fast ? this.graphSeedProjects(projectIds, queries) : this.store.searchGraphSeeds(projectIds, queries, candidateLimit), signal, false);
+      for (const seed of seeds) {
+        seeded.add(seed.project_id);
+        if (seeded.size >= 4) break;
+      }
+    }
+    if (!seeded.size) {
+      for (const id of await this.searchRead(['memory-seeds', projectIds, queries], () => this.store.searchMemorySeedProjects(projectIds, queries, 4), signal, false)) seeded.add(id);
+    }
+    const selected = projectIds.filter(id => seeded.has(id)).slice(0, 4);
+    const linked = await this.searchRead(['linked-projects', selected, projectIds],
+      () => this.store.linkedProjectIds(selected, projectIds, Math.max(0, 4 - selected.length)), signal, false);
+    return [...selected, ...linked].slice(0, 4);
+  }
+
+  // Texts that hold some of the words, one list per wording and kind of content, and what other projects know about the same things.
+  private async searchWordLists(run: QueryRun, plan: SearchPlan, graphProjects: ProjectRecord[]): Promise<{ words: LocalSearchHit[][]; linked: LocalSearchHit[] }> {
+    const { projectIds, wordTexts, candidateLimit, filters, standard } = plan, found = { words: [] as LocalSearchHit[][], linked: [] as LocalSearchHit[] };
+    if (!plan.wordLists || !(standard || plan.lanes.has('bm25'))) return found;
+    const withGraph = plan.lanes.has('graph');
+    try {
+      found.words = await this.laneBudget('bm25', filters, async () => this.fast
+        ? await this.memoryWordLists(projectIds, wordTexts, candidateLimit, filters, run.signal, standard || withGraph)
+        : await this.databaseWordLists(projectIds, wordTexts, candidateLimit, withGraph && graphProjects.length === 1 ? graphProjects[0] : undefined, filters, run.signal));
+      if (standard && projectIds.length > 1) found.linked = await this.laneBudget('graph', filters,
+        () => this.linkedHits(projectIds, found.words[GRAPH_WORDS], candidateLimit, filters, run.signal));
     } catch (error) {
       if (!isResearchQueryTimeout(error)) throw error;
-      degradedLanes.add(anyWords.length ? 'graph' : 'bm25');
+      run.degraded.add(found.words.length ? 'graph' : 'bm25');
     }
-    ensureNotAborted(controller.signal);
-    // The word lists stand for the keyword and graph lanes here.
-    if (slim) {
-      candidateCounts.bm25 = anyWords.reduce((sum, rows, index) => sum + (index % 4 === 2 ? 0 : rows.length), 0);
-      const graphHits = [...anyWords.filter((_, index) => index % 4 === 2).flat(), ...linked];
-      candidateCounts.graph = graphHits.length;
-      graphProjectCount = new Set(graphHits.flatMap(row => row.project_ids)).size;
+    return found;
+  }
+
+  private mergeParts(run: QueryRun, plan: SearchPlan, base: LocalSearchHit[], parts: SearchParts): LocalSearchHit[] {
+    const { counts } = run, known = new Set(base.map(row => row.url || row.document_id));
+    let graph = filterSearchHits(parts.graph, plan.filters);
+    // Without vectors the graph only confirms what the words found.
+    if (!this.embeddings.enabled() && known.size) graph = graph.filter(row => known.has(row.url || row.document_id));
+    counts.graph = graph.length;
+    if (plan.standard) {
+      const graphHits = [...parts.words.filter((_, index) => index % WORD_LISTS === GRAPH_WORDS).flat(), ...parts.linked];
+      counts.bm25 = parts.words.reduce((sum, rows, index) => sum + (index % WORD_LISTS === GRAPH_WORDS ? 0 : rows.length), 0);
+      counts.graph = graphHits.length;
+      run.graphProjects = new Set(graphHits.flatMap(row => row.project_ids)).size;
     }
-    const boundedGroups = queryGroups.flatMap((group) => group.bounded);
-    const expandedGroups = queryGroups.flatMap((group) => group.expanded);
-    const boundedFused = fuseRankedGroups([
-      ...boundedGroups,
-      graphCandidates.slice(0, cappedLimit),
-    ], cappedLimit);
-    const expandedFused = fuseRankedGroups([
-      ...expandedGroups,
-      graphCandidates,
-    ], candidateLimit);
-    const share = 1 / Math.max(1, queryGroups.length - 1);
-    const supplied = new Set(queryVariants.map(normalizeEntityName));
-    const groupWeight = (index: number): number => index === 0 || queries[index] === translated ? 1
-      : share * (supplied.has(normalizeEntityName(queries[index])) ? 1 : partialWords ? 0.25 : 1);
-    const fused = exactTitleFirst(query, partialWords ? fuseWeighted([
-      // Slim search: the vector list counts double, because no other list bridges different wording.
-      ...queryGroups.flatMap((group, index) => group.expanded.map((rows, lane) => ({ rows, weight: groupWeight(index) * (this.fast && lane === 2 ? 2 : 1) }))),
-      { rows: graphCandidates, weight: 1 },
-      { rows: linked, weight: 1 },
-      // Equal weights on purpose: a higher code weight won on 50 questions and lost on 163 unseen ones.
-      ...anyWords.map((rows, index) => ({ rows: filterSearchHits(rows, filters),
-        weight: (Math.floor(index * wordTexts.length / anyWords.length) < (translated ? 2 : 1) ? 2 : 1)
-          * (this.fast && index % 4 === 3 ? 2 : 1) })),
-    ], candidateLimit, this.fast ? 5 : 10) : preserveBoundedCandidates(boundedFused, expandedFused, candidateLimit), partialWords);
-    candidateCounts.fused = fused.length;
-    partialResults = fused.slice(0, cappedLimit);
-    const retrieved = performance.now();
-    retrievalFinishedAt = retrieved;
-    retrievalComplete = true;
-    const completedLanes: RetrievalLane[] = [
-      ...this.queryStates.get(requestId)!.completed_lanes,
-      ...(lanes.has('graph') && !degradedLanes.has('graph') ? ['graph' as const] : []),
-      ...(slim ? (['bm25', 'graph'] as const).filter(lane => !degradedLanes.has('bm25') && !degradedLanes.has(lane)) : []),
-    ];
-    this.setQueryState({
-      ...this.queryStates.get(requestId)!,
-      phase: 'rerank',
-      completed_lanes: completedLanes,
-      degraded_lanes: [...degradedLanes].sort(),
-      updated_at: new Date().toISOString(),
-    });
-    const shouldRerank = rerank && !slim && lanes.has('vector') && Boolean(vectors[0]?.length) && fused.length >= 2;
-    if (shouldRerank) reranker = 'local_vector';
-    const results = exactTitleFirst(query, shouldRerank
-      ? await this.searchRead(['rerank'],
-        () => this.rerankCandidates(query, fused, cappedLimit, vectors[0]), controller.signal, false)
-      : fused.slice(0, cappedLimit), partialWords);
-    const reranked = performance.now();
-    const result = {
-      request_id: requestId,
-      queries,
-      results,
-      reranker,
-      ...(includePreRerank ? { pre_rerank_results: fused.slice(0, cappedLimit) } : {}),
-      partial: degradedLanes.size > 0,
-      completed_lanes: completedLanes,
-      graph_project_count: graphProjectCount,
-      degraded_lanes: [...degradedLanes].sort(),
-      timings: queryTimings(reranked),
-      candidate_counts: candidateCounts,
-    };
-    this.setQueryState({
-      ...this.queryStates.get(requestId)!,
-      status: degradedLanes.size > 0 ? 'partial' : 'completed',
-      phase: 'complete',
-      completed_lanes: completedLanes,
-      degraded_lanes: [...degradedLanes].sort(),
-      updated_at: new Date().toISOString(),
-    });
-    return result;
-    } catch (error) {
-      const state = this.queryStates.get(requestId)!;
-      const cancelled = controller.signal.aborted;
-      if (cancelled) {
-        const incompleteLanes = [...lanes]
-          .filter((lane) => !state.completed_lanes.includes(lane));
-        for (const lane of incompleteLanes) degradedLanes.add(lane);
-      }
-      if (cancelled && (partialResults.length || state.completed_lanes.length)) {
-        const updatedAt = new Date().toISOString();
-        this.setQueryState({
-          ...state,
-          status: 'partial',
-          phase: 'complete',
-          degraded_lanes: [...degradedLanes].sort(),
-          updated_at: updatedAt,
-        });
-        const stopped = performance.now();
-        return {
-          request_id: requestId,
-          queries,
-          results: partialResults,
-          reranker: reranker === 'local_vector' ? 'not_completed' : 'rrf_only',
-          partial: true,
-          completed_lanes: [...state.completed_lanes],
-          incomplete_reason: state.cancel_reason ?? 'caller_cancelled',
-          graph_project_count: graphProjectCount,
-          degraded_lanes: [...degradedLanes].sort(),
-          timings: queryTimings(stopped),
-          candidate_counts: { ...candidateCounts },
-        };
-      }
-      this.setQueryState({
-        ...state,
-        status: cancelled ? 'cancelled' : 'failed',
-        degraded_lanes: [...degradedLanes].sort(),
-        updated_at: new Date().toISOString(),
-        ...(cancelled ? {} : { error: error instanceof Error ? error.message.slice(0, 500) : String(error).slice(0, 500) }),
-      });
-      if (cancelled) throw new ResearchQueryInterrupted(state.cancel_reason ?? 'caller_cancelled', requestId, state.phase);
-      throw error;
-    } finally {
-      controller.abort();
-      signal?.removeEventListener('abort', cancelFromCaller);
-      if (deadlineTimer) clearTimeout(deadlineTimer);
-      if (this.queryControllers.get(requestId) === controller) this.queryControllers.delete(requestId);
-    }
+    const fused = fuseCandidates(plan, { ...parts, graph }, this.fast);
+    counts.fused = fused.length;
+    return fused;
   }
 
   async searchGrouped(
