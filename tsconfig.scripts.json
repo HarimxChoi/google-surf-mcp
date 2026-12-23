@@ -4,5 +4,6 @@
     "rootDir": ".",
     "outDir": "./build-scripts"
   },
-  "include": ["src/**/*", "scripts/**/*.ts"]
+  "include": ["src/**/*", "scripts/**/*.ts"],
+  "exclude": ["scripts/exp"]
 }

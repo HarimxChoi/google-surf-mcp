@@ -1,0 +1,6 @@
+// Time to load a project's document vectors into memory and to search them exactly.
+import { ResearchService } from '../../build/research/service.js'; const [root, ...ps] = process.argv.slice(2); if (/google-surf-mcp[\\/]research/i.test(root)) throw new Error('no');
+const s = new ResearchService({ enabled: true, root, openTimeoutMs: 300000 }); s.recoveredDirtyProjects = true; const db = await s.maintenanceStore().open();
+for (const p of ps) { let t = Date.now(); const [rows] = await db.query("SELECT VALUE [item_id, source_id, embedding] FROM retrieval_vector WHERE project_id = $p AND source_family = 'document'", { p }).collect(); const load = Date.now() - t; t = Date.now();
+  const m = new Float32Array(rows.length * 384); rows.forEach((r, i) => m.set(r[2], i * 384)); const pack = Date.now() - t; t = performance.now(); const q = m.slice(0, 384); let best = 0; for (let i = 0; i < rows.length; i++) { let d = 0; for (let j = 0, o = i * 384; j < 384; j++) d += m[o + j] * q[j]; if (d > best) best = d; }
+  console.log(p.slice(0, 24), 'vectors', rows.length, 'load', load, 'ms pack', pack, 'ms search', (performance.now() - t).toFixed(1), 'ms', Math.round(m.byteLength / 1048576), 'MB'); } process.exit(0);

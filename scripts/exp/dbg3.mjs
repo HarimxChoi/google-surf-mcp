@@ -1,0 +1,10 @@
+const keep = setInterval(() => {}, 1000);
+const mode = process.argv[3];
+if (mode.includes('env')) Object.assign(process.env, { SURREAL_HNSW_CACHE_SIZE: String(128 * 1024 * 1024), SURREAL_ROCKSDB_BLOCK_CACHE_SIZE: String(512 * 1024 * 1024), SURREAL_ROCKSDB_WRITE_BUFFER_SIZE: String(32 * 1024 * 1024), SURREAL_ROCKSDB_MAX_WRITE_BUFFER_NUMBER: '2', SURREAL_ROCKSDB_THREAD_COUNT: '2', SURREAL_ROCKSDB_JOBS_COUNT: '2' });
+const { Surreal } = await import('surrealdb');
+const { createNodeEngines } = await import('@surrealdb/node');
+const db = new Surreal({ engines: createNodeEngines(mode.includes('opt') ? { query_timeout: 3600, transaction_timeout: 3600 } : undefined) });
+const t0 = Date.now();
+await Promise.race([db.connect(process.argv[2], { namespace: 'google_surf', database: 'research' }), new Promise((_, r) => setTimeout(() => r(new Error('timeout')), 20000))]).catch(e => { console.error(mode, 'ERR', e.message); process.exit(1); });
+console.error(mode, 'connected', Date.now() - t0);
+await db.close(); clearInterval(keep);

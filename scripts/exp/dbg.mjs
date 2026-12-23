@@ -1,0 +1,13 @@
+const t0 = Date.now();
+const keep = setInterval(() => {}, 1000);
+console.error('start');
+const { Surreal } = await import('surrealdb');
+console.error('sdk', Date.now() - t0);
+const { createNodeEngines } = await import('@surrealdb/node');
+console.error('engine', Date.now() - t0);
+const db = new Surreal({ engines: createNodeEngines() });
+await db.connect(process.argv[2] ?? 'mem://', { namespace: 'a', database: 'b' });
+console.error('connected', Date.now() - t0);
+console.error(JSON.stringify(await db.query('INFO FOR DB').collect()).slice(0, 200));
+await db.close();
+clearInterval(keep);

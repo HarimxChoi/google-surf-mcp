@@ -1,0 +1,2 @@
+import { readFileSync } from 'node:fs'; const [a, b] = process.argv.slice(2).map(p => JSON.parse(readFileSync(p, 'utf8'))); const bad = Object.keys(a).filter(k => JSON.stringify(a[k]) !== JSON.stringify(b[k]));
+console.log(Object.keys(a).length, 'cases', bad.length, 'different', bad.slice(0, 12).join(' | ')); for (const k of bad.slice(0, 2)) { const x = JSON.stringify(a[k]), y = JSON.stringify(b[k] ?? null); let i = 0; while (x[i] === y[i]) i++; console.log(k, '\n  A', x.slice(Math.max(0, i - 80), i + 120), '\n  B', y.slice(Math.max(0, i - 80), i + 120)); }

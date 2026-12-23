@@ -1,0 +1,6 @@
+// The same searches with a given build. usage: oldnew.mjs <build dir> <root> <fast 0|1>
+import { readFileSync } from 'node:fs'; import { pathToFileURL } from 'node:url'; const [build, root, fast] = process.argv.slice(2); if (/google-surf-mcp[\\/]research/i.test(root)) throw new Error('no');
+const { ResearchService } = await import(pathToFileURL(`${build}/research/service.js`)), { DEFAULT_RESEARCH_VECTOR_MODEL } = await import(pathToFileURL(`${build}/research/dense.js`));
+const s = new ResearchService({ enabled: true, root, openTimeoutMs: 300000, queryTimeoutMs: 120000, vectorThreads: 4, vectorModel: DEFAULT_RESEARCH_VECTOR_MODEL, fastSearch: fast === '1' }); s.recoveredDirtyProjects = true; await s.listProjects();
+const out = []; for (const c of readFileSync('./test-data/q13.jsonl', 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)).filter(c => ['q001', 'q064', 'q102', 'q114', 'q134', 'q151'].includes(c.qid))) { const t = performance.now(), r = await s.searchBatch(c.project_id, c.query, [], 10); out.push([c.qid, Math.round(performance.now() - t), r.partial ? 'partial' : 'full', 1 + r.results.slice(0, 10).findIndex(h => c.gold.some(g => [h.document_id, h.record_id, h.revision_id, h.url].includes(g)))]); }
+console.log(JSON.stringify(out), 'rss', Math.round(process.memoryUsage.rss() / 1048576), 'MB'); process.exit(0);

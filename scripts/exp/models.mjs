@@ -1,0 +1,8 @@
+import { ResearchService } from '../../build/research/service.js'; import { DEFAULT_RESEARCH_VECTOR_MODEL, embeddingIndexKey } from '../../build/research/dense.js';
+const [root] = process.argv.slice(2); if (/google-surf-mcp[\\/]research/i.test(root)) throw new Error('no');
+const s = new ResearchService({ enabled: true, root, openTimeoutMs: 300000, vectorModel: DEFAULT_RESEARCH_VECTOR_MODEL }); s.recoveredDirtyProjects = true; const db = await s.maintenanceStore().open(); const model = embeddingIndexKey(s.embeddings); console.log('current', model);
+const [g] = await db.query('SELECT project_id, source_family, embedding_model, count() AS n FROM retrieval_vector GROUP BY project_id, source_family, embedding_model').collect(); for (const r of g.filter(r => /project-|inbox/.test(r.project_id))) console.log(r.project_id.slice(0, 20), r.source_family, r.n, r.embedding_model === model ? 'CURRENT' : r.embedding_model.slice(-30));
+const p = 'project-d'; const q = async (label, sql) => { const t = Date.now(); const [r] = await db.query(sql, { p, model }).collect(); console.log(label, Array.isArray(r) ? r.length : r, Date.now() - t, 'ms'); };
+await q('project+model+family limit 1025', "SELECT item_id FROM retrieval_vector WHERE project_id = $p AND embedding_model = $model AND source_family = 'document' LIMIT 1025");
+await q('no limit', "SELECT item_id FROM retrieval_vector WHERE project_id = $p AND embedding_model = $model AND source_family = 'document'");
+await q('project+model limit 1025', 'SELECT item_id FROM retrieval_vector WHERE project_id = $p AND embedding_model = $model LIMIT 1025'); process.exit(0);

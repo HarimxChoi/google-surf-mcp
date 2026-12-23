@@ -1,0 +1,3 @@
+import { ResearchService } from '../../build/research/service.js'; const [root, ...ps] = process.argv.slice(2); if (/google-surf-mcp[\\/]research/i.test(root)) throw new Error('no');
+const s = new ResearchService({ enabled: true, root, openTimeoutMs: 300000 }); s.recoveredDirtyProjects = true; const store = s.maintenanceStore(); await store.open();
+for (const p of ps) for (const f of ['listProjectSourceBodies', 'listCodeSymbols', 'listFunctionCards']) { const t = Date.now(); const r = await store[f](p); console.log(p.slice(0, 26), f, r.length ?? r.cards?.length, Date.now() - t, 'ms'); } process.exit(0);

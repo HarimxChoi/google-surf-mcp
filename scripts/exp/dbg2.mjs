@@ -1,0 +1,10 @@
+const t0 = Date.now();
+console.error('a');
+const m = await import('./db.mjs');
+console.error('imported', Date.now() - t0);
+const db = await m.openStore(process.argv[2]);
+console.error('open', Date.now() - t0);
+const [info] = await m.q(db, 'INFO FOR DB');
+console.error('tables', Object.keys(info.tables ?? {}).length, Date.now() - t0);
+await db.close();
+clearInterval(m.keepAlive);
