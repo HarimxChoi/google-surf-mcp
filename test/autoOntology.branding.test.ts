@@ -27,7 +27,7 @@ describe('Auto Ontology naming', () => {
   });
 
   it('uses Auto Ontology in user-facing disabled errors and database descriptions', () => {
-    const service = readFileSync(new URL('../src/research/service.ts', import.meta.url), 'utf8');
+    const service = readFileSync(new URL('../src/research/service/operations.ts', import.meta.url), 'utf8');
     expect(service).toContain('Auto Ontology is disabled (SURF_RESEARCH=false)');
     for (const name of ['README.md', 'README.ko.md']) {
       const readme = readFileSync(new URL('../' + name, import.meta.url), 'utf8');
