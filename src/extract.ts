@@ -164,6 +164,8 @@ export interface ExtractOptions {
   navTimeoutMs?: number;
   fence?: boolean;
   mode?: ExtractMode;
+  // Read HTML in the browser even when the fetched HTML already holds an article.
+  render?: boolean;
 }
 
 const FETCH_TIMEOUT_MS = 15_000;
@@ -424,27 +426,49 @@ async function discoverViaFetch(
 }
 
 const STATIC_HTML_MIN_CHARS = 300;
+// Parsing blocks this process, so very large pages go to the browser.
+const STATIC_HTML_MAX_BYTES = 3 * 1024 * 1024;
+
+const SPACE = /\s+/g;
+const PLACEHOLDERS = '[class*="skeleton" i], [class*="shimmer" i]';
+
+// Length of the readable text, and whether scripts of the page still have content to add: tables kept in comments,
+// fragments that are fetched later, or placeholders for them.
+function pageText(document: Document): { length: number; unfinished: boolean } {
+  let length = 0, hidden = false;
+  const walker = document.createTreeWalker(document.body, 4 | 128);
+  while (walker.nextNode()) {
+    const node = walker.currentNode as CharacterData;
+    if (node.nodeType === 8) hidden ||= node.data.length > 500 && /<(?:table|tr|li|article|p)[\s>]/i.test(node.data);
+    else if (!/^(?:script|style|noscript|template)$/i.test(node.parentElement?.tagName ?? '')) length += node.data.replace(SPACE, ' ').trim().length;
+  }
+  return { length, unfinished: hidden || document.querySelector('include-fragment[src], turbo-frame[src], [aria-busy="true"]') !== null
+    || document.querySelectorAll(PLACEHOLDERS).length >= 5 };
+}
 
 // Readability over the HTML discovery already fetched. jsdom runs no scripts and loads no
 // subresources. Anything short of a clean full_text article falls through to the browser.
 // Without a header charset, valid UTF-8 is read as UTF-8; otherwise jsdom sniffs the BOM
-// and <meta charset> like a browser.
+// and <meta charset> like a browser. `partial` marks an article that may lack what the page's scripts add.
 async function extractStaticHtml(
   url: string,
   discovery: DiscoveryResult,
   maxChars: number,
   fence: boolean,
-): Promise<ExtractResult | null> {
-  if (!discovery.html || process.env.SURF_EXTRACT_STATIC_HTML === 'false') return null;
-  const { JSDOM } = await import('jsdom');
+): Promise<{ result: ExtractResult; partial: boolean } | null> {
+  if (!discovery.html || discovery.html.body.length > STATIC_HTML_MAX_BYTES || process.env.SURF_EXTRACT_STATIC_HTML === 'false') return null;
+  const { JSDOM, VirtualConsole } = await import('jsdom');
   const { Readability } = await import('@mozilla/readability');
   const { body, charset } = discovery.html;
   const label = charset ?? (isUtf8(body) ? 'utf-8' : undefined);
   const { window } = new JSDOM(body, {
     url: discovery.finalUrl ?? url,
     contentType: label ? `text/html; charset=${label}` : 'text/html',
+    // jsdom reports every stylesheet it cannot parse on stderr otherwise.
+    virtualConsole: new VirtualConsole(),
   });
   try {
+    const page = pageText(window.document);
     const article = new Readability(window.document).parse();
     if (!article?.content) return null;
     const raw = turndown.turndown(article.content);
@@ -454,7 +478,9 @@ async function extractStaticHtml(
     const quality = classifyExtractedText(article.title || '', raw, linkLength / Math.max(1, (article.textContent ?? '').length));
     if (quality.extraction_quality !== 'full_text') return null;
     const md = raw.slice(0, maxChars);
-    return {
+    // An article with less than a quarter of the page's text is often only its introduction.
+    const partial = page.unfinished || (article.textContent ?? '').replace(SPACE, ' ').length < page.length / 4;
+    return { partial, result: {
       url,
       ...discovery.metadata,
       title: discovery.metadata?.title || article.title || undefined,
@@ -466,7 +492,7 @@ async function extractStaticHtml(
       source_length: raw.length,
       truncated: raw.length > maxChars,
       ...quality,
-    };
+    } };
   } finally {
     window.close();
   }
@@ -506,9 +532,21 @@ export async function extract(
   }
   if (mode === 'metadata') return { url, extraction_quality: 'metadata_only' };
 
-  const staticHtml = await extractStaticHtml(url, discovery, maxChars, fence).catch(() => null);
-  if (staticHtml) return staticHtml;
+  const parsed = opts.render ? null : await extractStaticHtml(url, discovery, maxChars, fence).catch(() => null);
+  if (parsed && !parsed.partial) return parsed.result;
+  const rendered = await renderPage(ctx, url, discovery, maxChars, navTimeoutMs, fence);
+  // Scripts can also hide text that the HTML has. A much shorter reading does not replace the article.
+  return parsed && (rendered.error || (rendered.source_length ?? 0) < parsed.result.source_length! * 0.8) ? parsed.result : rendered;
+}
 
+async function renderPage(
+  ctx: BrowserContext | (() => Promise<BrowserContext>),
+  url: string,
+  discovery: DiscoveryResult,
+  maxChars: number,
+  navTimeoutMs: number,
+  fence: boolean,
+): Promise<ExtractResult> {
   let page: Page | null = null;
   try {
     const context = typeof ctx === 'function' ? await ctx() : ctx;
@@ -529,6 +567,9 @@ export async function extract(
     }
 
     await page.waitForTimeout(500);
+    // A page with little text is often still loading its data; a simple page is idle at once.
+    const shown = await page.evaluate(() => document.body?.innerText.length ?? 0).catch(() => 0);
+    if (shown < 1_500) await page.waitForLoadState('networkidle', { timeout: 2_500 }).catch(() => {});
 
     await page.addScriptTag({ path: READABILITY_PATH }).catch(() => {});
 

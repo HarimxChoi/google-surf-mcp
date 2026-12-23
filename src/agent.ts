@@ -64,7 +64,7 @@ export interface Deps {
   healing: StrategyHealing;
   acquireSeqCtx: (mode: StealthMode) => Promise<BrowserContext>;
   acquirePool: (mode: StealthMode) => Promise<PoolHandle>;
-  readSource?: (url: string, maxChars: number, mode?: ExtractMode) => Promise<ExtractResult>;
+  readSource?: (url: string, maxChars: number, mode?: ExtractMode, render?: boolean) => Promise<ExtractResult>;
   getReaderHealth?: () => Record<string, unknown>;
   closeSeq: () => Promise<void>;
   resetPool: () => Promise<void>;
@@ -828,7 +828,7 @@ export async function extractTool(
   try {
     const initialMode: StealthMode = deps.cascade.mode;
     const result = deps.readSource
-      ? await deps.readSource(url, maxChars, mode)
+      ? await (input.refresh ? deps.readSource(url, maxChars, mode, true) : deps.readSource(url, maxChars, mode))
       : await (await deps.acquirePool(initialMode)).extractOne(url, maxChars, mode);
     const failed = !!result.error && !result.content;
 

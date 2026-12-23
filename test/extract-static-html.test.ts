@@ -53,6 +53,25 @@ describe('static HTML extraction', () => {
     expect(result.error).toBe('browser opened');
   });
 
+  it.each([
+    ['tables that are kept in comments', article.replace('</article>', `</article><!-- <table>${'<tr><td>31.5</td></tr>'.repeat(40)}</table> -->`)],
+    ['a fragment that is loaded later', article.replace('</article>', '<include-fragment src="/assets"></include-fragment></article>')],
+    ['a region that is still busy', article.replace('</article>', '<div aria-busy="true"></div></article>')],
+    ['placeholder rows', article.replace('</article>', `${'<div class="RowSkeleton"></div>'.repeat(5)}</article>`)],
+    ['much more text outside the article', article.replace('</main>', `</main><div><ul>${'<li><a href="/x">Season totals and averages 1984</a></li>'.repeat(200)}</ul></div>`)],
+  ])('opens the browser for a page with %s and keeps the article if that fails', async (_what, page) => {
+    serve(page);
+    const result = await extract(browser, 'http://localhost/partial', { mode: 'full' });
+    expect(browser).toHaveBeenCalledOnce();
+    expect(result.error).toBeUndefined();
+    expect(result.content).toContain('Static source reading keeps factual evidence');
+  });
+
+  it('opens the browser when asked to render', async () => {
+    serve(article);
+    expect((await extract(browser, 'http://localhost/article', { mode: 'full', render: true })).error).toBe('browser opened');
+  });
+
   it('falls back to the browser for a challenge page', async () => {
     serve(`<html><head><title>Just a moment...</title></head><body><main><article><h1>Just a moment</h1>
       ${'<p>Checking your browser before accessing the site. Cloudflare verifies you are human.</p>'.repeat(8)}</article></main></body></html>`);

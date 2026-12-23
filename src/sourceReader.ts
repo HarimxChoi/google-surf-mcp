@@ -58,14 +58,14 @@ export class SourceReader {
     }
     return (await this.session).context;
   }
-  async read(url: string, maxChars: number, mode: ExtractMode = 'full'): Promise<ExtractResult> {
+  async read(url: string, maxChars: number, mode: ExtractMode = 'full', render = false): Promise<ExtractResult> {
     if (this.disposed) throw new Error('source reader closed');
     if (this.idle) { clearTimeout(this.idle); this.idle = undefined; }
     if (this.active >= 2) await new Promise<void>((resolve, reject) => this.waiters.push({ resolve, reject }));
     else this.active++;
     try {
       if (this.disposed) throw new Error('source reader closed');
-      return await extract(() => this.context(), url, { maxChars, mode });
+      return await extract(() => this.context(), url, { maxChars, mode, render });
     } finally {
       const next = this.waiters.shift();
       if (next) next.resolve();
