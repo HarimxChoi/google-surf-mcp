@@ -227,7 +227,7 @@ export abstract class ServiceOperations extends ServiceCapture {
   }
 
   // Runs every fast search once, which writes the indexes of larger projects to disk.
-  private async buildSearchFiles(projectId: string): Promise<void> {
+  protected async buildSearchFiles(projectId: string): Promise<void> {
     const model = embeddingIndexKey(this.embeddings);
     await this.store.searchDocumentWords(projectId, [['index']], 1);
     await this.store.searchFunctionCards(projectId, [['index']], 1);

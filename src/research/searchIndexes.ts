@@ -2,7 +2,7 @@
 import { join } from 'node:path';
 import { RecordId, type Surreal } from 'surrealdb';
 import type { GraphNodeRecord } from './contracts.js';
-import { WordIndex, type WordIndexState } from './anyWords.js';
+import { mapLimited, WordIndex, type WordIndexState } from './anyWords.js';
 import { distinctCards, type FunctionCard } from './functionCards.js';
 import { cleanSearchCache, SearchCache } from './searchCache.js';
 
@@ -59,17 +59,17 @@ export class SearchIndexes {
   }
 
   private async loadTexts(members: Array<[document: string, set: string]>): Promise<{ rows: Row[]; texts: string[] }> {
-    const db = await this.open(), rows: Row[] = [], texts: string[] = [];
-    for (let start = 0; start < members.length; start += 200) {
+    const db = await this.open(), rows: Row[] = [], texts: string[] = [], starts = Array.from({ length: Math.ceil(members.length / 200) }, (_, page) => page * 200);
+    const pages = await mapLimited(starts, 4, async start => {
       // One statement per document uses the index; a list of documents scans the whole table.
       const bindings: Record<string, string> = {}, statements = members.slice(start, start + 200).map(([document, set], n) => {
         bindings[`d${n}`] = document;
         if (set) bindings[`s${n}`] = set;
-        return `SELECT id, document_id, chunk_index, text FROM chunk WHERE document_id = $d${n} AND chunk_set_id = ${set ? `$s${n}` : 'NONE'}`;
+        return `SELECT VALUE [id, document_id, chunk_index, text] FROM chunk WHERE document_id = $d${n} AND chunk_set_id = ${set ? `$s${n}` : 'NONE'}`;
       });
-      const pages = await db.query<Array<Array<{ id: RecordId; document_id: string; chunk_index: number; text: string }>>>(statements.join(';'), bindings).collect();
-      for (const { text, id, ...row } of pages.flat()) { rows.push({ ...row, id: String(id.id) }); texts.push(text); }
-    }
+      return (await db.query<Array<Array<[RecordId, string, number, string]>>>(statements.join(';'), bindings).collect()).flat();
+    });
+    for (const [id, document_id, chunk_index, text] of pages.flat()) { rows.push({ document_id, chunk_index, id: String(id.id) }); texts.push(text); }
     return { rows, texts };
   }
 

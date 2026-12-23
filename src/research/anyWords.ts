@@ -1,3 +1,5 @@
+import { tokens, WordTable } from './wordTable.js';
+
 // Partial keyword matching: every content word is looked up on its own and the BM25 scores are summed,
 // because one OR query over the full-text index takes minutes.
 const STOP = new Set(('a an and are as at be but by can do does for from had has have how if in into is it its me my no not of on or our over so such '
@@ -78,18 +80,13 @@ export class PathIndex {
   }
 }
 
-// Same splitting as the database analyzer: spaces, letter/digit/punctuation runs, camelCase; lower case.
-function tokens(text: string): string[] {
-  return text.replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2').toLowerCase().match(/[\p{L}\p{M}]+|\p{N}+/gu) ?? [];
-}
-
 // Compact in-memory BM25 index: one posting list per word in flat typed arrays.
 export interface WordIndexState {
   size: number; ids: Map<string, number>; offsets: Uint32Array; rows: Uint32Array; counts: Uint8Array; lengths: Uint32Array; average: number;
 }
 
 export class WordIndex {
-  private readonly ids: Map<string, number> = new Map();
+  private readonly ids: Map<string, number>;
   private readonly offsets: Uint32Array;
   private readonly rows: Uint32Array;
   private readonly counts: Uint8Array;
@@ -105,21 +102,25 @@ export class WordIndex {
 
   constructor(private readonly size: number, text: (row: number) => string | undefined) {
     this.lengths = new Uint32Array(size);
+    const table = new WordTable(), frequency: number[] = [], last: number[] = [];
     let pairs = new Uint32Array(1 << 20), used = 0, total = 0, filled = 0;
-    const frequency: number[] = [];
     for (let row = 0; row < size; row++) {
       const value = text(row);
       if (!value) continue;
-      const seen = new Map<number, number>(), words = tokens(value);
-      for (const word of words) {
-        let id = this.ids.get(word);
-        if (id === undefined) { id = this.ids.size; this.ids.set(word, id); frequency.push(0); }
-        seen.set(id, (seen.get(id) ?? 0) + 1);
-      }
-      if ((used + seen.size) * 3 > pairs.length) { const grown = new Uint32Array(Math.max(pairs.length * 2, (used + seen.size) * 3)); grown.set(pairs); pairs = grown; }
-      for (const [id, count] of seen) { pairs[used * 3] = id; pairs[used * 3 + 1] = row; pairs[used * 3 + 2] = count; used++; frequency[id]++; }
-      this.lengths[row] = words.length; total += words.length; filled++;
+      const before = used;
+      let length = 0;
+      table.read(value, id => {
+        length++;
+        if (id === frequency.length) { frequency.push(0); last.push(-1); }
+        // The last pair of this word belongs to this text when it was added after the text began.
+        if (last[id] >= before) { pairs[last[id] * 3 + 2]++; return; }
+        if ((used + 1) * 3 > pairs.length) { const grown = new Uint32Array(pairs.length * 2); grown.set(pairs); pairs = grown; }
+        pairs[used * 3] = id; pairs[used * 3 + 1] = row; pairs[used * 3 + 2] = 1;
+        last[id] = used++; frequency[id]++;
+      });
+      this.lengths[row] = length; total += length; filled++;
     }
+    this.ids = table.words();
     this.average = total / Math.max(1, filled);
     this.offsets = new Uint32Array(this.ids.size + 1);
     for (let id = 0; id < frequency.length; id++) this.offsets[id + 1] = this.offsets[id] + frequency[id];

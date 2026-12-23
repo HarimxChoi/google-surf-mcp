@@ -671,6 +671,7 @@ export abstract class ServiceIndexing extends ServiceGraphs {
     const retrievalElapsedMs = Date.now() - retrievalStarted;
     const graphStarted = Date.now();
     const graph = await this.materializeGraph([project.project_id]);
+    this.scheduleSearchFiles(project.project_id);
     const graphElapsedMs = Date.now() - graphStarted;
     return {
       project_id: project.project_id,

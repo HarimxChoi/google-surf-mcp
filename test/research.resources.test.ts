@@ -26,7 +26,7 @@ describe('desktop research resource policy', () => {
   });
 
   it('serializes background work and continues after a failed job', async () => {
-    const service = new ResearchService({ enabled: false, root: '.' });
+    const service = new ResearchService({ enabled: false, root: mkdtempSync(join(tmpdir(), 'surf-resources-')) });
     const internal = service as unknown as { schedule: (work: () => Promise<unknown>) => void };
     const events: string[] = [];
     let release!: () => void;
@@ -41,7 +41,7 @@ describe('desktop research resource policy', () => {
   });
 
   it('does not load code bodies for document indexing or documents for code indexing', async () => {
-    const service = new ResearchService({ enabled: false, root: '.' });
+    const service = new ResearchService({ enabled: false, root: mkdtempSync(join(tmpdir(), 'surf-resources-')) });
     const internal = service as unknown as {
       store: ResearchStore;
       buildRetrievalItems: (projectId: string, family: 'document' | 'code') => Promise<unknown[]>;

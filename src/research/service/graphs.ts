@@ -87,7 +87,10 @@ export abstract class ServiceGraphs extends ServiceJobs {
       this.schedule(async () => {
         // One graph after the queued text is indexed, not one per batch.
         if (this.indexBacklog.get(projectId)) this.scheduleGraph(projectId);
-        else await this.materializeGraph([projectId]);
+        else {
+          await this.materializeGraph([projectId]);
+          this.scheduleSearchFiles(projectId);
+        }
       });
     }, 5_000);
     timer.unref();

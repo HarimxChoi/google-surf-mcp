@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
-import { RecordId, Table } from 'surrealdb';
+import { BoundExcluded, BoundIncluded, RecordId, RecordIdRange, Table } from 'surrealdb';
 import type {
   CodeRelationRecord, CodeSymbolRecord, DocumentRecordReadback, ProjectDocumentChunkRecord, ProjectDocumentRecord, ProjectRecord,
   ProjectSourceEntryRecord, ProjectSourceSnapshot, SourceRecordReadback
 } from '../contracts.js';
 import { readExtractionProvenance } from '../../extractionProvenance.js';
+import { mapLimited } from '../anyWords.js';
 import type { FunctionCard } from '../functionCards.js';
 import { documentSourceRefs, readDocumentSourceMap, type DocumentSourceMap, type DocumentSourceRefs } from '../../documentSourceMap.js';
 import { type RecordWithId, type CodeSourceManifestEntry, withoutId } from './common.js';
@@ -76,10 +77,17 @@ export abstract class SourceStore extends JobStore {
     const db = await this.open();
     const snapshotId = (await this.getProject(projectId))?.function_cards_snapshot_id;
     if (!snapshotId) return undefined;
-    const [cards] = await db.query<[FunctionCard[]]>(
-      'SELECT entry_id, path, name, start_line, end_line, span_start, span_end, content_hash, clone, text FROM code_card WHERE project_id = $project_id AND snapshot_id = $snapshot_id',
-      { project_id: projectId, snapshot_id: snapshotId },
-    ).collect();
+    // Record ids start with the snapshot and the file id, a hash. Four ranges at a time take a sixth of the time of one read by index.
+    const starts = ['', ...'123456789abcdef'].map(digit => `${snapshotId}_${digit}`);
+    type Values = [string, string, string, number, number, number, number, string | undefined, string, string];
+    const pages = await mapLimited(starts, 4, async start => (await db.query<[Values[]]>(
+      `SELECT VALUE [entry_id, path, name, start_line, end_line, span_start, span_end, content_hash, clone, text] FROM $range
+       WHERE project_id = $project_id AND snapshot_id = $snapshot_id`,
+      { range: new RecordIdRange('code_card', new BoundIncluded(start), new BoundExcluded(starts[starts.indexOf(start) + 1] ?? `${snapshotId}_\u{10ffff}`)),
+        project_id: projectId, snapshot_id: snapshotId },
+    ).collect())[0]);
+    const cards = pages.flat().map(([entry_id, path, name, start_line, end_line, span_start, span_end, content_hash, clone, text]): FunctionCard => (
+      { entry_id, path, name, start_line, end_line, span_start, span_end, content_hash, clone, text }));
     cards.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : left.start_line - right.start_line);
     return { snapshot_id: snapshotId, cards };
   }

@@ -22,11 +22,11 @@ export abstract class ServiceWordSearch extends ServiceGraphSearch {
   private async projectWords(projectId: string, words: string[][], limit: number, filters: ResearchSearchFilters | undefined, signal: AbortSignal, withGraph: boolean): Promise<LocalSearchHit[][]> {
     ensureNotAborted(signal);
     const scope = hasScope(filters) ? await this.store.retrievalScope(projectId, filters!) : undefined;
-    const documents = await this.searchRead(['document-words', projectId, words, limit, filters],
-      () => this.store.searchDocumentWords(projectId, words, limit, scope), signal);
-    const records = withGraph ? await this.graphRecordWords(projectId, words, limit, filters, signal) : [];
-    const functions = await this.searchRead(['function-words', projectId, words, limit, filters],
-      () => this.store.searchFunctionCards(projectId, words, limit, scope), signal);
+    const [documents, records, functions] = await Promise.all([
+      this.searchRead(['document-words', projectId, words, limit, filters], () => this.store.searchDocumentWords(projectId, words, limit, scope), signal),
+      withGraph ? this.graphRecordWords(projectId, words, limit, filters, signal) : [],
+      this.searchRead(['function-words', projectId, words, limit, filters], () => this.store.searchFunctionCards(projectId, words, limit, scope), signal),
+    ]);
     return [documents, [], records, functions];
   }
 

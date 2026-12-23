@@ -316,4 +316,18 @@ export abstract class ServiceCore {
 
   // Opens the database and, the first time, continues unfinished work. The top layer has it, because that work is in all layers.
   protected abstract ready(): Promise<void>;
+
+  protected abstract buildSearchFiles(projectId: string): Promise<void>;
+
+  private readonly outdatedSearchFiles = new Set<string>();
+
+  // Builds the search indexes of a changed project in the background, so that the next question does not wait for them.
+  protected scheduleSearchFiles(projectId: string): void {
+    if (!this.fast || this.outdatedSearchFiles.has(projectId)) return;
+    this.outdatedSearchFiles.add(projectId);
+    this.schedule(async () => {
+      this.outdatedSearchFiles.delete(projectId);
+      if ((await this.store.getProject(projectId))?.status !== 'forgotten') await this.buildSearchFiles(projectId);
+    }, async () => { this.outdatedSearchFiles.delete(projectId); });
+  }
 }

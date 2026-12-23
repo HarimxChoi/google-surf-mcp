@@ -108,12 +108,17 @@ export abstract class ServiceSearch extends ServiceRerank {
   ): Promise<ResearchSearchBatchResult> {
     const started = performance.now(), id = requestIdValue ? cleanText(requestIdValue, 'request_id', 200) : randomUUID();
     const plan = this.planSearch(projectId, query, queryVariants, limit, otherProjectIds, filters), degraded = new Set<RetrievalLane>();
+    // The model loads while the database opens.
+    if (this.options.enabled && plan.lanes.has('vector')) void this.embeddings.prepare?.();
     // Files are found once their function texts are written, some time after they were indexed or after an update of this package.
     // Until then the answer says that code is missing.
     if (this.fast && (await Promise.all(plan.projectIds.map(project => this.functionTextsReady(project)))).includes(false)) degraded.add('bm25');
     const run = new QueryRun(this.queries, { ...plan, id, degraded, started, deadlineMs: queryResponseDeadlineMs(responseDeadlineMs), signal });
     try {
       ensureNotAborted(run.signal);
+      // Without a graph lane the word lists need nothing from the other lanes, and in a first search both wait for the database.
+      const early = plan.standard ? this.searchWordLists(run, plan, []) : undefined;
+      early?.catch(() => {});
       const { groups, queryVector } = await this.searchBaseLanes(run, plan);
       const bounded = fuseRankedGroups(groups.flatMap(lists => lists.map(rows => rows.slice(0, plan.limit))), plan.limit);
       const base = fuseRankedGroups(groups.flat(), plan.candidateLimit);
@@ -122,7 +127,7 @@ export abstract class ServiceSearch extends ServiceRerank {
       run.update({ phase: plan.lanes.has('graph') ? 'graph' : 'retrieval' });
       const graph = await this.searchGraphLane(run, plan, bounded, base);
       ensureNotAborted(run.signal);
-      const words = await this.searchWordLists(run, plan, graph.projects);
+      const words = await (early ?? this.searchWordLists(run, plan, graph.projects));
       ensureNotAborted(run.signal);
       const fused = this.mergeParts(run, plan, base, { groups, graph: graph.hits, ...words });
       run.partial = fused.slice(0, plan.limit);

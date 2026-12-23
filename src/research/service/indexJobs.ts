@@ -118,7 +118,10 @@ export abstract class ServiceIndexJobs extends ServiceIndexing {
         }
         completed.length = 0;
         await this.invalidateGraph(job.project_id, queue.size > 0);
-        if (!queue.size && !this.drainRequested) await this.materializeGraph([job.project_id]);
+        if (!queue.size && !this.drainRequested) {
+          await this.materializeGraph([job.project_id]);
+          this.scheduleSearchFiles(job.project_id);
+        }
       } catch (error) {
         for (const current of completed) await this.failKnowledgeJob(current.job_id, error);
       } finally {
@@ -169,6 +172,7 @@ export abstract class ServiceIndexJobs extends ServiceIndexing {
           current.project_id, current.job_id, 'graph', 2, 3,
         )) return;
         const graph = await this.materializeGraph([current.project_id]);
+        this.scheduleSearchFiles(current.project_id);
         if (await this.knowledgeJobCancelled(current.job_id)) return;
         await this.transitionKnowledgeJob({
           project_id: current.project_id,

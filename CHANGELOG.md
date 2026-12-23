@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [1.2.0]
 
 ### Added
 - `SURF_RESEARCH_FAST_SEARCH` (on by default): search one or several projects from indexes in memory with a copy on disk, find code by the words of its functions, files and settings, and compare all document vectors exactly.
@@ -11,6 +11,8 @@
 - `job requeue`, and job and build state in `doctor`.
 
 ### Fixed
+- The first search of a large project takes about half the time: word indexes are built with a faster splitter that gives the same words, function texts are read in ranges, and the lanes and the model load side by side.
+- Search indexes of a changed project are built in the background after indexing instead of during the next question.
 - `extract` reads an HTML page from the response it already has and opens the browser only when the page needs it (thanks to KoscheiiB, #18 and #19). Pages whose scripts add tables or later fragments still use the browser, and `refresh=true` always does.
 - Open the database again after a power cut when another program got the process ID of the old worker.
 - A request that meets the database worker while it stops goes to the next worker instead of failing.

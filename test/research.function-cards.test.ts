@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { functionCards } from '../src/research/functionCards.js';
 import { ResearchService } from '../src/research/service.js';
 
@@ -58,5 +58,21 @@ it('writes the function texts of a project that was indexed before they existed'
     await service.listProjects();
     await service.waitForIdle();
     expect(await store.searchFunctionCards('p', [['intervals']], 5)).toHaveLength(1);
+  } finally { await service.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+it('builds the search indexes after indexing, not during the next question', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'surf-cards-')), source = join(root, 'repo');
+  mkdirSync(source, { recursive: true });
+  writeFileSync(join(source, 'one.ts'), 'export function mergeOverlappingIntervals(rows: number[][]): number[][] {\n  return rows.sort((a, b) => a[0] - b[0]);\n}\n');
+  const service = new ResearchService({ enabled: true, root, endpoint: 'mem://', vectorModel: '' });
+  try {
+    await service.createProject('P', 'p');
+    await service.indexProject({ project_id: 'p', roots: [{ label: 'repo', path: source }] });
+    await service.waitForIdle();
+    const store = service.maintenanceStore(), reads = [vi.spyOn(store, 'listFunctionCards'), vi.spyOn(store, 'loadGraphArtifact'),
+      vi.spyOn(store.searchIndexes as unknown as { loadTexts: () => unknown }, 'loadTexts')];
+    expect((await service.searchBatch('p', 'merge overlapping intervals', [], 5)).results).toHaveLength(1);
+    expect(reads.map(read => read.mock.calls.length)).toEqual([0, 0, 0]);
   } finally { await service.close(); await rm(root, { recursive: true, force: true }); }
 });

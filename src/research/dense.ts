@@ -28,6 +28,7 @@ export interface EmbeddingProvider {
   embedQuery(text: string): Promise<number[]>;
   embedQueries?(texts: string[]): Promise<number[][]>;
   embedPassages(texts: string[]): Promise<number[][]>;
+  prepare?(): Promise<void>;
   cachedPassages?(texts: string[]): Map<number, number[]>;
   rememberPassages?(texts: string[], vectors: number[][]): void;
   diagnostics?(): EmbeddingDiagnostics;
@@ -154,6 +155,9 @@ export class LocalEmbeddingModel implements EmbeddingProvider {
     this.loaded = true;
     return extractor;
   }
+
+  // A model that cannot be loaded is reported by the first text it should encode.
+  async prepare(): Promise<void> { await this.load().catch(() => {}); }
 
   private key(text: string): string {
     return createHash('sha256').update(`${this.model}\0${this.revision ?? ''}\0${text}`).digest('hex');
