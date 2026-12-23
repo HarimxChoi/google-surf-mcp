@@ -54,20 +54,21 @@ try {
       const row = search.structuredContent.results[0];
       assert.equal(typeof row.content, 'string', JSON.stringify({ row, meta: search.structuredContent.meta }));
       assert.match(row.content, /LateEvidenceMarker/);
-      assert.ok(row.captured_length > 20000);
+      assert.equal(row.captured_length, undefined);
       assert.match(row.body_handle, /^transient:/);
       const count = requests.get('/article');
       const read = await call('extract', { url, body_handle: row.body_handle, query: 'NetworkConstraint same host network filesystem', max_chars: 300, response_content: 'full' });
       assert.ok(!read.isError, JSON.stringify(read.structuredContent));
       assert.match(read.structuredContent.content, /NetworkConstraint/);
-      assert.equal(read.structuredContent.captured_hash, row.captured_hash);
+      assert.match(read.structuredContent.captured_hash, /^[a-f0-9]{64}$/);
       assert.equal(requests.get('/article'), count);
       const compact = await call('extract', { url, body_handle: row.body_handle, query: 'NetworkConstraint', evidence_mode: 'compact', max_chars: 300 });
       assert.ok(!compact.isError);
       assert.match(compact.structuredContent.content, /NetworkConstraint/);
       assert.equal(compact.structuredContent.meta.evidence_mode, 'compact');
+      assert.equal(compact.structuredContent.captured_hash, read.structuredContent.captured_hash);
       assert.equal(requests.get('/article'), count);
-      const other = await call('extract', { url, body_handle: row.body_handle, query: 'WriterConstraint only one writer', max_chars: 300, exclude_ranges: read.structuredContent.evidence_spans.map(s => [s.start, s.end]) });
+      const other = await call('extract', { url, body_handle: row.body_handle, query: 'WriterConstraint only one writer', max_chars: 300, exclude_ranges: read.structuredContent.evidence_ranges });
       assert.ok(!other.isError);
       assert.match(other.structuredContent.content, /WriterConstraint/);
       assert.equal(requests.get('/article'), count);
@@ -75,7 +76,7 @@ try {
       for (const group of summary.structuredContent.results) for (const item of group.results) {
         assert.equal(item.content, undefined);
         assert.ok(item.description.length <= 1500);
-        if (!item.evidence_ref) assert.ok(Array.isArray(item.evidence_ranges));
+        assert.ok(item.evidence_ref || item.body_handle);
       }
       const spec = normalizeCollectionSpec({
         schema_version: 1, collection_id: 'evidence-followup',

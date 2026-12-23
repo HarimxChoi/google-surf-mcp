@@ -34,12 +34,14 @@ type LocalInput = LocalSearchHit[] | LocalSearchFamilies;
 export function compactRankedResults(
   query: string,
   rows: RankedCandidate[],
+  charsForRank?: (rank: number) => number,
 ): RankedCandidate[] {
-  const summaryLimit = Math.min(
+  const sharedLimit = Math.min(
     RANKED_SUMMARY_MAX_CHARS,
     Math.max(RANKED_SUMMARY_MIN_CHARS, Math.floor(SEARCH_RESPONSE_TEXT_BUDGET / Math.max(rows.length, 1))),
   );
-  return rows.map((row) => {
+  return rows.map((row, rank) => {
+    const summaryLimit = charsForRank?.(rank) ?? sharedLimit;
     const { content: _content, excerpt: _excerpt, _rrf_score: _rrfScore,
       source_map: sourceMap, source_refs: _sourceRefs, ...metadata } = row;
     const content = cleanCapturedText(row.content || row.description || row.excerpt || '');

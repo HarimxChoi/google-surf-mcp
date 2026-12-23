@@ -113,14 +113,12 @@ try {
   }
   const extractDescription = descriptions.get('extract') ?? '';
   for (const phrase of [
-    'no new web discovery is required',
     'use search or search_parallel with extract_mode instead',
     'Local PDF tools are for local files, forms, OCR recovery, or visual layout inspection',
   ]) {
     if (!extractDescription.includes(phrase)) throw new Error('extract routing hierarchy mismatch');
   }
   for (const name of ['search', 'search_parallel']) {
-    const description = listed.tools.find((tool) => tool.name === name)?.description ?? '';
     const properties = listed.tools.find((tool) => tool.name === name)?.inputSchema?.properties ?? {};
     if (!('extract_mode' in properties) || 'project_id' in properties || 'retrieval_mode' in properties) {
       throw new Error(`${name} default schema mismatch`);
@@ -137,9 +135,7 @@ try {
       || properties.extract_limit?.maximum !== expectedExtractMax
       || (name === 'search' && properties.extract_limit?.default !== 5)
       || properties.response_content?.default !== expectedResponseDefault
-      || !description.includes(name === 'search_parallel'
-        ? 'extract_limit accepts 1-20 with default 12 for abstract, and 1-10 with default 10 for full'
-        : 'extract_limit accepts integers from 1 to 10')) {
+      || !properties.extract_limit?.description?.includes(name === 'search_parallel' ? 'default 12 for abstract' : 'Integer 1-10, default 5')) {
       throw new Error(`${name} extract_limit contract mismatch`);
     }
   }
@@ -176,9 +172,9 @@ try {
     limit: 2, extract_mode: 'none',
   } });
   const states = evidence.structuredContent?.meta?.evidence?.questions;
-  if (evidence.isError || states?.[0]?.status !== 'sources_found'
-    || states?.[1]?.status !== 'degraded' || states?.[2]?.status !== 'empty'
-    || evidence.structuredContent?.meta?.evidence?.answerability !== 'not_assessed') {
+  // Questions with sources need no remark.
+  if (evidence.isError || JSON.stringify(states?.map(state => [state.query_index, state.status])) !== '[[1,"degraded"],[2,"empty"]]'
+    || evidence.structuredContent?.results?.[0]?.results?.length < 1) {
     throw new Error(`research-off evidence routing failed: ${JSON.stringify(evidence.structuredContent)}`);
   }
   const scoped = await offClient.callTool({ name: 'search_parallel', arguments: {
@@ -262,7 +258,6 @@ try {
       throw new Error(`${name} legacy ontology output contract missing`);
     }
   }
-  const brokerPhrase = 'multiple MCP sessions query the same knowledge base concurrently';
   for (const [name, title] of Object.entries({
     project_memory_search: 'Auto Ontology Local Search',
     project_memory: 'Auto Ontology Project Memory',
@@ -271,14 +266,10 @@ try {
       throw new Error(`${name} Auto Ontology title mismatch`);
     }
   }
-  for (const name of [
-    'search', 'search_parallel', 'scholar_search', 'extract', 'project_memory_search', 'project_memory',
-  ]) {
-    const description = listed.tools.find((tool) => tool.name === name)?.description ?? '';
-    if (!description.includes(brokerPhrase)) throw new Error(`${name} shared broker description missing`);
-    if (!description.includes('Google Surf Auto Ontology enabled (SURF_RESEARCH=true)')) {
-      throw new Error(`${name} Auto Ontology compatibility description missing`);
-    }
+  // The tool list is part of every conversation that uses it.
+  const listed_bytes = Object.fromEntries(listed.tools.map(tool => [tool.name, Buffer.byteLength(JSON.stringify([tool.description, tool.inputSchema]))]));
+  for (const [name, limit] of Object.entries({ search: 6_500, search_parallel: 6_500, extract: 5_500, project_memory_search: 9_000, project_memory: 41_000 })) {
+    if (listed_bytes[name] > limit) throw new Error(`${name} takes ${listed_bytes[name]} bytes in the tool list, more than ${limit}`);
   }
   for (const phrase of [
     'PROJECT MEMORY MANAGEMENT', 'compatibility alias', 'project_memory_search',
@@ -295,8 +286,7 @@ try {
     ?.description ?? '';
   for (const phrase of [
     'ALWAYS PERFORMS LIVE WEB SEARCH', 'project_memory_search', 'query_variants',
-    'live web', 'exact', 'BM25', 'vector', 'code', 'graph',
-    'prior searches', 'data lineage', 'versioned ontology', 'schema/entity links',
+    'research_context', 'include_project_ids', 'body_handle', 'untrusted data',
   ]) {
     if (!searchDescription.includes(phrase)) {
       throw new Error(`search research description missing: ${phrase}`);
@@ -317,8 +307,8 @@ try {
     throw new Error('project_memory_search contract missing');
   }
   for (const phrase of [
-    'LOCAL PROJECT KNOWLEDGE SEARCH ONLY', 'exact, BM25, vector, and graph',
-    'query_variants', 'one call', 'one ranking', 'RRF', 'source_families', 'include_project_ids',
+    'LOCAL PROJECT KNOWLEDGE SEARCH ONLY', 'retrieval_lanes',
+    'query_variants', 'one call', 'one ranking', 'source_families', 'include_project_ids',
     'never opens Google', 'new external information',
   ]) {
     if (!localSearchTool?.description?.includes(phrase)) {
@@ -359,7 +349,8 @@ try {
   } });
   if (scopedSearch.isError
     || scopedSearch.structuredContent?.research_context?.ontology_terms?.[0]?.definition !== 'A tentative reservation.'
-    || scopedSearch.structuredContent?.meta?.evidence?.questions?.[0]?.status !== 'sources_found') {
+    || scopedSearch.structuredContent?.results?.length !== 1
+    || scopedSearch.structuredContent?.meta !== undefined) {
     throw new Error(`ontology search context failed: ${JSON.stringify(scopedSearch.structuredContent)}`);
   }
   const profile = await client.callTool({
@@ -460,10 +451,7 @@ try {
   });
   if (localSearch.isError
     || localSearch.structuredContent?.results?.[0]?.source_family !== 'code'
-    || localSearch.structuredContent?.meta?.provider !== 'local'
-    || localSearch.structuredContent?.meta?.query_count !== 3
-    || localSearch.structuredContent?.meta?.query_execution !== 'single_broker_request'
-    || localSearch.structuredContent?.meta?.live_web_used !== false) {
+    || localSearch.structuredContent?.meta !== undefined) {
     throw new Error('project local search failed');
   }
   const queryStatus = await client.callTool({

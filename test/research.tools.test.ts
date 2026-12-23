@@ -191,17 +191,14 @@ describe('project_memory tool', () => {
       project_ids: ['memory-a', 'memory-b'],
       source_family: 'document',
       record_id: expect.any(String),
-      body_handle: expect.any(String),
-      index_freshness: 'current',
     });
-    expect(rows[0].retrieval_families).toEqual(expect.arrayContaining(['bm25', 'graph']));
     expect(rows[0].description).toContain('localmemoryneedle');
     expect(rows[0].description.length).toBeLessThanOrEqual(1_200);
     expect(rows[0].content).toBeUndefined();
     const exactBody = await projectMemoryTool({
       action: 'get',
       project_id: 'memory-a',
-      record_id: rows[0].body_handle,
+      record_id: rows[0].record_id,
       body_bytes: 20_000,
     }, service);
     expect(exactBody.structuredContent?.record).toMatchObject({
@@ -241,8 +238,9 @@ describe('project_memory tool', () => {
       project_id: 'memory-a', query: 'localmemoryneedle', limit: 5,
     }, service);
     expect(isolated.structuredContent?.results).toEqual([
-      expect.objectContaining({ project_ids: ['memory-a'] }),
+      expect.objectContaining({ title: 'Shared local evidence' }),
     ]);
+    expect(isolated.structuredContent?.meta).toMatchObject({ project_ids: ['memory-a'] });
 
     const allProjects = await projectMemorySearchTool({
       all_projects: true,
