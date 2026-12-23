@@ -59,7 +59,8 @@ async function main() {
   }
 }
 
-main().then(() => process.exit(0), (error) => {
+// A pipe takes 64 KB at a time on macOS; exiting at once would cut off the rest.
+main().then(() => process.stdout.write('', () => process.exit(0)), (error) => {
   console.error(error);
   process.exit(1);
 });
