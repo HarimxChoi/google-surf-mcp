@@ -1,8 +1,9 @@
 # Changelog
 
-## [1.2.0]
+## [1.2.1]
 
 The goal of this version is faster search and fewer tokens without losing accuracy.
+1.2.0 was published from an earlier build by mistake. So the AI answer, the main points from `extract`, the saved pages and searches, the smaller answers and the Korean questions are only in 1.2.1.
 
 ### Added
 - Google's AI answer: `search` and `search_parallel` return it as `ai_answer` with its source links. `search_parallel` gets it only for the first query, and you can choose up to 3 queries with `ai_answer_for`. It can take up to 4.5 seconds. If Google doesn't prepare an answer, there is no wait. `SURF_AI_ANSWER=false` turns it off.
