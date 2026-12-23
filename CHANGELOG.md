@@ -11,6 +11,7 @@
 
 ### Fixed
 - `extract` reads an HTML page from the response it already has and opens the browser only when the page needs it (thanks to KoscheiiB, #18 and #19). Pages whose scripts add tables or later fragments still use the browser, and `refresh=true` always does.
+- Close the embedded database after the queries that are on their way; the engine could stop the whole process otherwise.
 - Wait for the data of a page that shows little text before reading it in the browser.
 - `search` and `search_parallel` take stored knowledge from the same indexes as `project_memory_search` instead of building the combined graph of all selected projects, and find code from plain questions. Live pages and stored items now share the results equally.
 - `rebuild` and `sync` with `wait_for_completion=true` return when the files can be searched. A search before that reports the missing code in `degraded_lanes`.

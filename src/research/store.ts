@@ -31,6 +31,7 @@ import { normalizeEntityName } from './entities.js';
 import { graphRevisionFields } from './graphProjection.js';
 import type { JobHealth } from './jobHealth.js';
 import { isCompacted } from './compactMarker.js';
+import { closeAfterRequests } from './engineClose.js';
 import { readJobSourceArchive, type ArchivedJobSources } from './jobSourceArchive.js';
 import { bestPassage, mapLimited, PathIndex, sumWordScores } from './anyWords.js';
 import { SearchIndexes } from './searchIndexes.js';
@@ -458,10 +459,10 @@ export class ResearchStore {
       engines: {
         ...createRemoteEngines(),
         // Compact runs without a limit; the engine never finishes opening when the limit is above 255 seconds.
-        ...createNodeEngines(this.queryTimeoutMs === Infinity ? {} : {
+        ...closeAfterRequests(createNodeEngines(this.queryTimeoutMs === Infinity ? {} : {
           query_timeout: Math.max(1, Math.ceil(this.queryTimeoutMs / 1_000)),
           transaction_timeout: Math.max(60, Math.ceil(this.queryTimeoutMs / 1_000)),
-        }),
+        })),
       },
     });
     const remote = /^(?:wss?|https?):\/\//i.test(this.endpoint);
