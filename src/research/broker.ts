@@ -184,11 +184,18 @@ interface BrokerResponse {
   ok: boolean;
   result?: unknown;
   error?: string;
+  stopping?: boolean;
   query_error?: { reason: string; request_id?: string; phase?: string };
   status?: ReturnType<ResearchService['status']>;
 }
 
+// The worker went away. `executed` is false when it certainly did not run the request.
+class BrokerGone extends Error {
+  constructor(message: string, readonly executed: boolean) { super(message); }
+}
+
 interface PendingCall {
+  sent?: boolean;
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
@@ -278,7 +285,7 @@ function defaultBrokerProcessPath(): string {
   return resolve(dirname(fileURLToPath(import.meta.url)), '../../build/research/brokerProcess.js');
 }
 
-function connectSocket(endpoint: string, timeoutMs: number): Promise<Socket> {
+export function connectSocket(endpoint: string, timeoutMs: number): Promise<Socket> {
   return new Promise((resolveSocket, reject) => {
     const socket = createConnection(endpoint);
     const timer = setTimeout(() => {
@@ -366,14 +373,24 @@ class ResearchBrokerClient {
     this.currentStatus = { ...this.currentStatus, state: 'broker_disconnected' };
   }
 
+  // A worker that is not used stops by itself. A request that meets it at that moment goes to the next worker.
   async call(method: string, args: unknown[], signal?: AbortSignal, startIfNeeded = true): Promise<unknown> {
+    for (let attempt = 0; ; attempt++) {
+      try { return await this.send(method, args, signal, startIfNeeded); } catch (error) {
+        const again = error instanceof BrokerGone && (!error.executed || RESEARCH_BROKER_READ_METHODS.has(method));
+        if (!again || !startIfNeeded || attempt >= 2 || this.closed || signal?.aborted) throw error;
+      }
+    }
+  }
+
+  private async send(method: string, args: unknown[], signal: AbortSignal | undefined, startIfNeeded: boolean): Promise<unknown> {
     if (!RESEARCH_BROKER_METHODS.has(method)) throw new Error(`unsupported research broker method: ${method}`);
     if (signal?.aborted) throw new Error('research search cancelled');
     const token = startIfNeeded ? await brokerToken(this.config.root)
       : (await readFile(researchBrokerTokenPath(this.config.root), 'utf8')).trim();
     if (startIfNeeded) await this.ensureConnected();
     const socket = this.socket;
-    if (!socket || socket.destroyed) throw new Error('research broker disconnected');
+    if (!socket || socket.destroyed) throw new BrokerGone('research broker disconnected', false);
     const id = randomUUID();
     const request: BrokerRequest = {
       protocol: RESEARCH_BROKER_PROTOCOL,
@@ -412,13 +429,13 @@ class ResearchBrokerClient {
       if (signal?.aborted) aborted();
       if (!this.pending.has(id)) return;
       socket.write(`${JSON.stringify(request)}\n`, (error) => {
-        if (!error) return;
         const pending = this.pending.get(id);
         if (!pending) return;
+        if (!error) { pending.sent = true; return; }
         clearTimeout(pending.timer);
         this.pending.delete(id);
         pending.cleanup?.();
-        pending.reject(error);
+        pending.reject(new BrokerGone(error.message, false));
       });
     });
   }
@@ -528,6 +545,11 @@ class ResearchBrokerClient {
       this.pending.delete(response.id);
       pending.cleanup?.();
       if (response.ok) pending.resolve(response.result);
+      else if (response.stopping) {
+        this.socket?.destroy();
+        this.socket = undefined;
+        pending.reject(new BrokerGone(response.error!, false));
+      }
       else pending.reject(response.query_error
         ? new ResearchQueryInterrupted(response.query_error.reason, response.query_error.request_id, response.query_error.phase)
         : new Error(response.error ?? 'research broker request failed'));
@@ -538,14 +560,14 @@ class ResearchBrokerClient {
     if (this.socket !== socket) return;
     this.socket = undefined;
     this.currentStatus = { ...this.currentStatus, state: 'broker_disconnected' };
-    this.rejectPending(error);
+    this.rejectPending(error, true);
   }
 
-  private rejectPending(error: Error): void {
+  private rejectPending(error: Error, gone = false): void {
     for (const pending of this.pending.values()) {
       clearTimeout(pending.timer);
       pending.cleanup?.();
-      pending.reject(error);
+      pending.reject(gone ? new BrokerGone(error.message, Boolean(pending.sent)) : error);
     }
     this.pending.clear();
   }

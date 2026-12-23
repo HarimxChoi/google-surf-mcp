@@ -8,6 +8,7 @@ import {
   RESEARCH_BROKER_METHODS,
   RESEARCH_BROKER_PROTOCOL,
   RESEARCH_BROKER_READ_METHODS,
+  connectSocket,
   decodeResearchBrokerArgs,
   researchBrokerConfigHash,
   researchBrokerEndpoint,
@@ -60,12 +61,13 @@ process.title = 'google-surf-research-broker';
 let acquiredOwnership = await acquireOwner(config.root);
 if (!acquiredOwnership) {
   const owner = await currentOwner(config.root);
-  if (owner?.task === 'compact' && owner.yields) {
-    await writeFile(yieldRequestPath(config.root), '');
-    for (let n = 0; n < 90 && !acquiredOwnership; n++) {
-      await new Promise(done => setTimeout(done, 100));
-      acquiredOwnership = await acquireOwner(config.root);
-    }
+  if (owner?.task === 'compact' && owner.yields) await writeFile(yieldRequestPath(config.root), '');
+  // The owner makes room, or is a worker that is about to end. One that answers is in service, and this process is not needed.
+  for (let n = 0; n < 90 && !acquiredOwnership && (owner?.task !== 'compact' || owner.yields); n++) {
+    const answers = await connectSocket(researchBrokerEndpoint(config.root), 250).then(socket => { socket.destroy(); return true; }, () => false);
+    if (answers) break;
+    await new Promise(done => setTimeout(done, 100));
+    acquiredOwnership = await acquireOwner(config.root);
   }
 }
 if (!acquiredOwnership) process.exit(0);
@@ -283,6 +285,10 @@ async function handle(socket: Socket, line: string): Promise<void> {
       return;
     }
     if (!RESEARCH_BROKER_METHODS.has(request.method)) throw new Error('invalid research broker request');
+    if (stopping) {
+      response(socket, { id: request.id, ok: false, stopping: true, error: 'research broker is stopping' });
+      return;
+    }
     acceptedRequests++;
     accepted = true;
     if (request.method !== 'passiveStatus') lastRequestAt = Date.now();
@@ -380,8 +386,11 @@ async function stop(compact = false): Promise<void> {
   clearTimeout(idleTimer);
   clearInterval(memoryTimer);
   try {
+    // Requests that are already on their way get an answer, so that their client can send them to the next worker.
+    const closed = new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+    await new Promise(done => setTimeout(done, 50));
     for (const client of clients) client.destroy();
-    await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+    await closed;
     await service.close();
     if (process.platform !== 'win32' && process.platform !== 'linux') await rm(endpoint, { force: true });
     await releaseOwner(ownership.directory, ownership.owner);

@@ -13,6 +13,7 @@
 ### Fixed
 - `extract` reads an HTML page from the response it already has and opens the browser only when the page needs it (thanks to KoscheiiB, #18 and #19). Pages whose scripts add tables or later fragments still use the browser, and `refresh=true` always does.
 - Open the database again after a power cut when another program got the process ID of the old worker.
+- A request that meets the database worker while it stops goes to the next worker instead of failing.
 - Close the embedded database after the queries that are on their way; the engine could stop the whole process otherwise.
 - Wait for the data of a page that shows little text before reading it in the browser.
 - `search` and `search_parallel` take stored knowledge from the same indexes as `project_memory_search` instead of building the combined graph of all selected projects, and find code from plain questions. Live pages and stored items now share the results equally.

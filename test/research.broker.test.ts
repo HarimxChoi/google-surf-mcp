@@ -324,6 +324,18 @@ describe('research broker', () => {
     expect(second.pid).not.toBe(first.pid);
   }, 30_000);
 
+  it('answers requests that arrive while an unused worker stops', async () => {
+    root = await mkdtemp(resolve(tmpdir(), 'surf-broker-stopping-'));
+    const service = createSharedResearchService({ enabled: true, root, vectorModel: '', endpoint: 'mem://' },
+      { idleMs: 100, processPath: resolve('build/research/brokerProcess.js') });
+    services.push(service);
+    // Around the moment when the worker ends, in small steps.
+    for (let wait = 90; wait <= 190; wait += 5) {
+      expect(await service.listProjects()).toBeInstanceOf(Array);
+      await new Promise(done => setTimeout(done, wait));
+    }
+  }, 60_000);
+
   it('does not keep an idle broker alive through passive status polling', async () => {
     root = await mkdtemp(resolve(tmpdir(), 'surf-broker-passive-idle-'));
     const service = createSharedResearchService(

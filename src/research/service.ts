@@ -1094,6 +1094,7 @@ export class ResearchService {
     for (const timer of this.graphTimers.values()) clearTimeout(timer);
     this.graphTimers.clear();
     await this.waitForIdle();
+    await this.healthWork;
     await this.store.close();
     await this.embeddings.dispose?.();
     this.recoveredDirtyProjects = false;
@@ -1243,11 +1244,16 @@ export class ResearchService {
   }
 
   // Never fails its caller: the counts only inform `doctor`.
-  private async refreshJobHealth(): Promise<void> {
-    try {
-      this.jobHealth = { observed_at: new Date().toISOString(), ...await this.store.jobHealth() };
-      if (this.options.root) await writeJobHealth(this.options.root, this.jobHealth);
-    } catch {}
+  // Closing waits for this, because it reads the database and writes a file.
+  private healthWork: Promise<void> = Promise.resolve();
+  private refreshJobHealth(): Promise<void> {
+    this.healthWork = this.healthWork.then(async () => {
+      try {
+        this.jobHealth = { observed_at: new Date().toISOString(), ...await this.store.jobHealth() };
+        if (this.options.root) await writeJobHealth(this.options.root, this.jobHealth);
+      } catch {}
+    });
+    return this.healthWork;
   }
 
   // Puts stopped record and capture index jobs back in the queue, for example after a bulk cancel.
