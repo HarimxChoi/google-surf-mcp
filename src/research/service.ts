@@ -1,8 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { exp, flattenFields } from './expFlags.js';
 import { queryWords, WordIndex } from './anyWords.js';
-import { distinctCards, functionCards } from './functionCards.js';
-import { identityKey } from './identity.js';
+import { functionCards } from './functionCards.js';
 import { MAX_STALLED_ATTEMPTS, readJobHealth, retryAt, writeJobHealth, type JobHealth } from './jobHealth.js';
 import { cleanAssertionContext, matchesAssertionContext, renderLiteralAnswer } from './answerEvidence.js';
 import { jobView } from './jobView.js';
@@ -710,18 +708,15 @@ function fuseWeighted(groups: Array<{ rows: LocalSearchHit[]; weight: number }>,
   type Entry = { row: LocalSearchHit; score: number; order: number };
   const entries: Entry[] = [], owner = new Map<string, Entry>();
   for (const { rows, weight } of groups) {
-    const counted = new Set<Entry>(), grouped = exp.identityGroups();
-    let rank = 0;
-    rows.forEach((row, position) => {
-      const keys = [row.url, row.document_id, row.record_id, grouped ? identityKey(row.url) : undefined].filter((value): value is string => Boolean(value));
+    const counted = new Set<Entry>();
+    rows.forEach((row, index) => {
+      const keys = [row.url, row.document_id, row.record_id].filter((value): value is string => Boolean(value));
       let entry = keys.map(key => owner.get(key)).find(Boolean);
       if (!entry) { entry = { row, score: 0, order: entries.length }; entries.push(entry); }
       else if (!counted.has(entry)) entry.row = fuseRankedGroups([[entry.row], [{ ...row, url: entry.row.url, document_id: entry.row.document_id }]], 1)[0];
       for (const key of keys) if (!owner.has(key)) owner.set(key, entry);
       if (counted.has(entry)) return;
       counted.add(entry);
-      // A second copy in one list neither adds a vote nor pushes later results down.
-      const index = grouped ? rank++ : position;
       entry.score += weight * (row.role === 'inventory' ? 0.75 : row.role === 'method' || row.role === 'result' ? 1.1 : 1) / (k + index + 1);
     });
   }
@@ -927,7 +922,7 @@ export class ResearchService {
       options.openTimeoutMs,
     );
     this.fast = (options.fastSearch ?? !/^(false|0|no|off)$/i.test(process.env.SURF_RESEARCH_FAST_SEARCH ?? '')) && this.store.embedded;
-    this.store.documentVectorsOnly = this.fast || exp.vectorDocumentsOnly();
+    this.store.documentVectorsOnly = this.fast;
     this.store.wordsInMemory = this.fast;
     this.embeddings = options.embeddingProvider ?? new LocalEmbeddingModel(
       options.vectorModel,
@@ -945,7 +940,7 @@ export class ResearchService {
     this.graphCacheBytes = 0;
     this.captureIndexVersions.clear();
     const weight = graphProjectionBytes(shared);
-    if (weight <= (exp.graphCacheBytes() ?? this.options.graphCacheMaxBytes ?? 64 * 1024 * 1024)) {
+    if (weight <= (this.options.graphCacheMaxBytes ?? 64 * 1024 * 1024)) {
       this.graphCache.set(key, shared);
       this.graphCacheBytes = weight;
     }
@@ -963,7 +958,7 @@ export class ResearchService {
       : artifact;
     this.graphArtifacts.clear();
     const weight = graphProjectionBytes(shared.projection);
-    if (weight <= (exp.graphCacheBytes() ?? this.options.graphCacheMaxBytes ?? 64 * 1024 * 1024)) {
+    if (weight <= (this.options.graphCacheMaxBytes ?? 64 * 1024 * 1024)) {
       this.graphArtifacts.set(projectionId, shared);
       this.graphCacheBytes = Math.max(this.graphCacheBytes, weight);
     }
@@ -1388,7 +1383,7 @@ export class ResearchService {
     return !(project.active_code_snapshot_id || project.active_source_snapshot_id) || !!project.function_cards_snapshot_id;
   }
 
-  private usesFunctionTexts(): boolean { return this.fast || exp.functionWords() || exp.functionVectors(); }
+  private usesFunctionTexts(): boolean { return this.fast; }
 
   private scheduleFunctionCards(projectId: string): void {
     this.schedule(async () => await this.locked(`code:${projectId}`, async () => {
@@ -4554,12 +4549,11 @@ export class ResearchService {
         throw new Error(`retrieval ${lane}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
       }
     };
-    const [documents, documentChunks, sources, symbols, cards] = await Promise.all([
+    const [documents, documentChunks, sources, symbols] = await Promise.all([
       sourceFamily === 'document' ? read('document metadata', this.store.listProjectDocuments(projectId, false)) : [],
       sourceFamily === 'document' ? read('document chunks', this.store.listProjectDocumentChunks(projectId)) : [],
       sourceFamily === 'code' ? this.store.listProjectSourceBodies(projectId) : [],
       sourceFamily === 'code' ? this.store.listCodeSymbols(projectId) : [],
-      sourceFamily === 'code' && exp.functionVectors() && !this.store.documentVectorsOnly ? this.store.listFunctionCards(projectId) : undefined,
     ]);
     const symbolNames = new Map<string, string[]>();
     for (const symbol of symbols) {
@@ -4610,23 +4604,7 @@ export class ResearchService {
         ...(source.role ? { role: source.role } : {}),
       }));
     });
-    // One vector per distinct function; the copies of a function share it.
-    const entries = new Map(cards ? sources.map(source => [source.entry_id, source]) : []);
-    const functionItems: RetrievalIndexItem[] = distinctCards(cards?.cards ?? []).flatMap((card) => {
-      const source = entries.get(card.entry_id);
-      return source ? [{
-        item_id: `function:${card.entry_id}:${card.start_line}:${card.name}`.slice(0, 300),
-        project_id: projectId,
-        source_family: 'code' as const,
-        source_id: card.entry_id,
-        title: `${source.root}/${source.path}`,
-        url: `surf://projects/${projectId}/files/${card.entry_id}`,
-        content_hash: source.content_hash,
-        exact_terms: [],
-        text: card.text.slice(0, exp.functionVectorChars()),
-      }] : [];
-    });
-    return [...documentItems, ...sourceItems, ...functionItems];
+    return [...documentItems, ...sourceItems];
   }
 
   private async materializeRetrievalIndex(
@@ -5125,97 +5103,7 @@ export class ResearchService {
       };
     }));
     const projection = buildGraphProjection(sources);
-    if (exp.recordText() || exp.symbolText()) await this.enrichSearchText(projection, sources);
-    if (exp.similarK() > 0) await this.addSimilarDocumentEdges(projection, projectIds, exp.similarK(), exp.similarMin());
     return this.rememberGraphProjection(key, projection);
-  }
-
-  private async enrichSearchText(projection: GraphProjection, sources: ProjectGraphSource[]): Promise<void> {
-    if (exp.recordText()) {
-      const revisions = new Map<string, NonNullable<ProjectGraphSource["catalog_revisions"]>[number]>();
-      for (const source of sources) for (const revision of source.catalog_revisions ?? []) revisions.set(revision.revision_id, revision);
-      const blobIds = [...new Set([...revisions.values()].map(revision => revision.body_blob_id).filter((id): id is string => !!id))];
-      const bodies = new Map<string, string>();
-      for (let index = 0; index < blobIds.length; index += 500) {
-        for (const row of await this.store.blobTexts(blobIds.slice(index, index + 500))) bodies.set(row.blob_id, row.text);
-      }
-      const fields = new Map<string, string>(), revisionIds = [...revisions.keys()];
-      for (let index = 0; index < revisionIds.length; index += 200) {
-        const rows = await this.store.catalogRevisionFields(revisionIds.slice(index, index + 200));
-        for (const row of rows) fields.set(row.revision_id, flattenFields(row.fields ?? {}).join('\n').slice(0, 2_000));
-      }
-      for (const node of projection.nodes) {
-        const revision = node.revision_id ? revisions.get(node.revision_id) : undefined;
-        if (!revision) continue;
-        node.text = `${fields.get(revision.revision_id) ?? ''}\n${revision.body_blob_id ? bodies.get(revision.body_blob_id) ?? '' : ''}`.slice(0, 2_000);
-      }
-    }
-    if (exp.symbolText()) {
-      for (const source of sources) {
-        const projectId = source.project.project_id;
-        const { sources: files } = await this.store.listCodeSourceBodies(projectId);
-        const byEntry = new Map(files.map(file => [file.source_entry_id, { path: file.path, lines: file.text.split('\n') }]));
-        const symbols = new Map(source.symbols.map(symbol => [symbol.symbol_id, symbol]));
-        for (const node of projection.nodes) {
-          if (node.kind !== 'symbol' || node.project_id !== projectId || !node.source_id) continue;
-          const symbol = symbols.get(node.source_id);
-          const file = symbol ? byEntry.get(symbol.source_entry_id) : undefined;
-          if (!symbol || !file) continue;
-          const body = file.lines.slice(Math.max(0, symbol.start_line - 1), Math.min(symbol.end_line, symbol.start_line + 24)).join('\n');
-          node.text = `${symbol.language} ${symbol.kind} ${symbol.name} ${file.path}\n${body}`.slice(0, 1_500);
-          (node as { searchable?: boolean }).searchable = true;
-        }
-      }
-    }
-  }
-
-  private async addSimilarDocumentEdges(
-    projection: GraphProjection, projectIds: string[], k: number, minCosine: number,
-  ): Promise<void> {
-    for (const projectId of projectIds) {
-      const nodeBySource = new Map(projection.nodes
-        .filter(node => node.project_id === projectId && node.kind === 'document' && node.source_id)
-        .map(node => [node.source_id!, node.node_id]));
-      const sums = new Map<string, { vector: Float64Array; count: number }>();
-      for (const row of await this.store.documentVectors(projectId)) {
-        if (!nodeBySource.has(row.source_id) || row.embedding.length !== 384) continue;
-        const entry = sums.get(row.source_id) ?? { vector: new Float64Array(384), count: 0 };
-        for (let i = 0; i < 384; i++) entry.vector[i] += row.embedding[i];
-        entry.count++;
-        sums.set(row.source_id, entry);
-      }
-      const ids = [...sums.keys()].sort();
-      const matrix = new Float32Array(ids.length * 384);
-      ids.forEach((id, row) => {
-        const vector = sums.get(id)!.vector;
-        const norm = Math.hypot(...vector) || 1;
-        for (let i = 0; i < 384; i++) matrix[row * 384 + i] = vector[i] / norm;
-      });
-      for (let a = 0; a < ids.length; a++) {
-        const best: Array<[number, number]> = [];
-        for (let b = 0; b < ids.length; b++) {
-          if (a === b) continue;
-          let dot = 0;
-          for (let i = 0; i < 384; i++) dot += matrix[a * 384 + i] * matrix[b * 384 + i];
-          if (dot < minCosine) continue;
-          best.push([dot, b]);
-          if (best.length > k * 4) { best.sort((x, y) => y[0] - x[0]); best.length = k; }
-        }
-        best.sort((x, y) => y[0] - x[0] || x[1] - y[1]);
-        for (const [cosine, b] of best.slice(0, k)) {
-          const source = nodeBySource.get(ids[a])!;
-          const target = nodeBySource.get(ids[b])!;
-          projection.edges.push({
-            edge_id: createHash('sha256').update(`${projectId}\0${source}\0${target}\0SIMILAR_TO`).digest('hex').slice(0, 32),
-            project_id: projectId,
-            source,
-            target,
-            type: 'SIMILAR_TO',
-            weight: Math.round(cosine * 1000) / 1000,
-          });
-        }
-      }
-    }
   }
 
   async exportVisualization(input: {
@@ -5545,12 +5433,7 @@ export class ResearchService {
       ?? await this.store.loadGraphArtifact(projectionId);
     if (!artifact) return [];
     const remembered = this.rememberGraphArtifact(projectionId, artifact);
-    const textSeeds = exp.ftSeeds()
-      ? (await this.store.searchGraphSeeds([project.project_id], [query, ...queryVariants], 16))
-        .filter(seed => seed.projection_id === projectionId).sort((a, b) => b.score - a.score).map(seed => seed.node_id)
-      : [];
     const seeds = [...new Set([
-      ...textSeeds,
       ...queryVariants.flatMap(value => graphQuerySeeds(remembered.projection, value, 2)),
       ...graphSeedNodes(remembered.projection, seedHits.flatMap(hit => [hit.document_id, hit.url])),
     ])];
@@ -5648,9 +5531,7 @@ export class ResearchService {
         ? this.graphArtifacts.get(current.projection_id) ?? await this.store.loadGraphArtifact(current.projection_id) : undefined;
       const nodes = artifact ? this.graphSearchHits(artifact.projection, query, limit, new Set([projectId]), {}, [], filters,
         this.graphWordIndex(artifact.projection).search(words, limit * 5)) : [];
-      const functions = this.fast || exp.functionWords() ? await this.searchRead(['function-words', projectId, words, limit, filters],
-        () => this.store.searchFunctionCards(projectId, words, limit, scope), signal) : [];
-      return [found.documents, found.sources, nodes, functions];
+      return [found.documents, found.sources, nodes, []];
     });
     return lists.flat();
   }
@@ -5985,8 +5866,7 @@ export class ResearchService {
     const candidateLimit = Math.min(40, cappedLimit * 3);
     const queries = tuneLocalQueries(query, queryVariants);
     const candidateCounts = { exact: 0, bm25: 0, vector: 0, graph: 0, fused: 0 };
-    const slim = (this.fast || (exp.slimLanes() && this.store.embedded && !includeProjectIds.some(id => id !== projectIdValue)))
-      && !filters?.retrieval_lanes && !filters?.assertion_context;
+    const slim = this.fast && !filters?.retrieval_lanes && !filters?.assertion_context;
     // Files are found once their function texts are written, some time after they were indexed or after an update of this package.
     // Until then the answer says that code is missing.
     if (this.fast && (await Promise.all([...new Set([projectIdValue, ...includeProjectIds])].map(id => this.functionTextsReady(id)))).includes(false)) degradedLanes.add('bm25');
@@ -6181,18 +6061,18 @@ export class ResearchService {
     candidateCounts.graph = graphCandidates.length;
     // Partial keyword matching: one list per content type, on the primary query only.
     let anyWords: LocalSearchHit[][] = [], linked: LocalSearchHit[] = [];
-    const partialWords = this.fast || slim || exp.anyWords(this.store.compacted), titleFirst = exp.titleBoost() || partialWords;
+    const partialWords = this.fast || this.store.compacted;
     // The same question in the other script, so a Korean question also meets English text by its words.
     const translated = queryVariants.find(value => HANGUL.test(value) !== HANGUL.test(query));
     const wordTexts = [query, ...(translated ? [translated] : []),
-      ...queryVariants.filter(value => value !== translated).slice(0, this.fast ? 3 : exp.wordVariants())];
+      ...queryVariants.filter(value => value !== translated).slice(0, this.fast ? 3 : 0)];
     if (partialWords && (slim || lanes.has('bm25'))) try {
       anyWords = await this.laneBudget('bm25', filters, async () => {
-        if (this.fast) return await this.searchProjectsWords(projectIds, wordTexts, exp.anyWordsLimit() ?? candidateLimit, filters, controller.signal, slim || lanes.has('graph'));
+        if (this.fast) return await this.searchProjectsWords(projectIds, wordTexts, candidateLimit, filters, controller.signal, slim || lanes.has('graph'));
         const lists: LocalSearchHit[][] = [];
         for (const text of wordTexts) {
-          lists.push(...await this.searchAnyWords(projectIds, text, exp.anyWordsLimit() ?? candidateLimit,
-            lanes.has('graph') && projects.length === 1 ? projects[0] : undefined, filters, controller.signal, this.fast || slim, slim || lanes.has('graph')));
+          lists.push(...await this.searchAnyWords(projectIds, text, candidateLimit,
+            lanes.has('graph') && projects.length === 1 ? projects[0] : undefined, filters, controller.signal));
         }
         return lists;
       });
@@ -6215,25 +6095,25 @@ export class ResearchService {
     const boundedFused = fuseRankedGroups([
       ...boundedGroups,
       graphCandidates.slice(0, cappedLimit),
-    ], cappedLimit, undefined, [...boundedGroups.map(() => 1), exp.graphWeight()]);
+    ], cappedLimit);
     const expandedFused = fuseRankedGroups([
       ...expandedGroups,
       graphCandidates,
-    ], candidateLimit, undefined, [...expandedGroups.map(() => 1), exp.graphWeight()]);
+    ], candidateLimit);
     const share = 1 / Math.max(1, queryGroups.length - 1);
     const supplied = new Set(queryVariants.map(normalizeEntityName));
     const groupWeight = (index: number): number => index === 0 || queries[index] === translated ? 1
-      : share * (supplied.has(normalizeEntityName(queries[index])) ? 1 : exp.fragmentWeight(this.fast || slim || this.store.compacted));
+      : share * (supplied.has(normalizeEntityName(queries[index])) ? 1 : partialWords ? 0.25 : 1);
     const fused = exactTitleFirst(query, partialWords ? fuseWeighted([
       // Slim search: the vector list counts double, because no other list bridges different wording.
-      ...queryGroups.flatMap((group, index) => group.expanded.map((rows, lane) => ({ rows, weight: groupWeight(index) * ((this.fast || slim) && lane === 2 ? 2 : 1) }))),
-      { rows: graphCandidates, weight: exp.graphWeight() },
+      ...queryGroups.flatMap((group, index) => group.expanded.map((rows, lane) => ({ rows, weight: groupWeight(index) * (this.fast && lane === 2 ? 2 : 1) }))),
+      { rows: graphCandidates, weight: 1 },
       { rows: linked, weight: 1 },
       // Equal weights on purpose: a higher code weight won on 50 questions and lost on 163 unseen ones.
       ...anyWords.map((rows, index) => ({ rows: filterSearchHits(rows, filters),
-        weight: (Math.floor(index * wordTexts.length / anyWords.length) < (translated ? 2 : 1) ? 2 : exp.wordVariantWeight())
-          * ((this.fast || slim) && index % 4 === 3 ? 2 : 1) })),
-    ], candidateLimit, this.fast || slim ? 5 : 10) : preserveBoundedCandidates(boundedFused, expandedFused, candidateLimit), titleFirst);
+        weight: (Math.floor(index * wordTexts.length / anyWords.length) < (translated ? 2 : 1) ? 2 : 1)
+          * (this.fast && index % 4 === 3 ? 2 : 1) })),
+    ], candidateLimit, this.fast ? 5 : 10) : preserveBoundedCandidates(boundedFused, expandedFused, candidateLimit), partialWords);
     candidateCounts.fused = fused.length;
     partialResults = fused.slice(0, cappedLimit);
     const retrieved = performance.now();
@@ -6256,7 +6136,7 @@ export class ResearchService {
     const results = exactTitleFirst(query, shouldRerank
       ? await this.searchRead(['rerank'],
         () => this.rerankCandidates(query, fused, cappedLimit, vectors[0]), controller.signal, false)
-      : fused.slice(0, cappedLimit), titleFirst);
+      : fused.slice(0, cappedLimit), partialWords);
     const reranked = performance.now();
     const result = {
       request_id: requestId,

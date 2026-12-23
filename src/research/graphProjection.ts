@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
-import { identityKey } from './identity.js';
 import type {
   AssertionRecord, CatalogAssetRecord, CatalogRevisionRecord, CodeRelationRecord, CodeSymbolRecord,
   DecisionRecord, EntityAliasRecord,
@@ -10,7 +9,6 @@ import type {
   ProjectSourceEntryRecord, ProjectSourceSnapshot,
 } from './contracts.js';
 import { normalizeEntityName } from './entities.js';
-import { exp } from './expFlags.js';
 
 export interface ProjectGraphSource {
   project: ProjectRecord;
@@ -33,7 +31,6 @@ export interface ProjectGraphSource {
   catalog_revisions?: CatalogRevisionRecord[];
 }
 
-const twinUrlKey = (value: string): string => identityKey(value) ?? value;
 
 function hash(value: string): string {
   return createHash('sha256').update(value).digest('hex').slice(0, 24);
@@ -405,16 +402,9 @@ export function buildGraphProjection(sources: ProjectGraphSource[]): GraphProjec
     }
 
     const documentNodes = new Map<string, string>();
-    const twinMode = exp.titleTwin();
-    const documentByUrl = new Map<string, string>();
-    const documentByTitle = new Map<string, string>();
     for (const document of source.documents) {
       const node = graphId('document', projectId, document.document_id);
       documentNodes.set(document.document_id, node);
-      if (twinMode) {
-        if (document.url) documentByUrl.set(twinUrlKey(document.url), node);
-        if (document.title) documentByTitle.set(normalizeEntityName(document.title), node);
-      }
       addNode({
         node_id: node,
         project_id: projectId,
@@ -715,18 +705,9 @@ export function buildGraphProjection(sources: ProjectGraphSource[]): GraphProjec
       aliasesByEntity.set(alias.entity_id, aliases);
     }
     for (const entity of source.entities.filter((row) => row.status !== 'merged')) {
-      const twin = twinMode ? ((aliasesByEntity.get(entity.entity_id) ?? [])
-        .map(alias => /^https?:\/\//i.test(alias.alias) ? documentByUrl.get(twinUrlKey(alias.alias)) : undefined)
-        .find(Boolean) ?? documentByTitle.get(normalizeEntityName(entity.canonical_name))) : undefined;
-      if (twin && twinMode === 'fold') {
-        entityNodes.set(entity.entity_id, twin);
-        nameToEntity.set(entity.normalized_name, twin);
-        continue;
-      }
       const node = graphId('entity', projectId, entity.entity_id);
       entityNodes.set(entity.entity_id, node);
       nameToEntity.set(entity.normalized_name, node);
-      if (twin) addEdge(projectId, node, twin, 'SAME_AS', 2);
       addNode({
         node_id: node,
         project_id: projectId,
@@ -842,7 +823,6 @@ export function buildGraphProjection(sources: ProjectGraphSource[]): GraphProjec
     storage: 'content-addressed-artifact-v3',
     analysis: 'louvain-validated-v3',
     source_versions: sourceVersions,
-    ...(exp.recordText() ? { record_text: true } : {}),
     nodes: sortedNodes.map((node) => [
       node.node_id, node.kind, node.label, node.text, node.url, node.source_id,
     ]),

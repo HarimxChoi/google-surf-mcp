@@ -26,7 +26,6 @@ import { summarizeAssertionAggregate, type NumericGroup } from './aggregate.js';
 import { applyEmbeddedStorageDefaults } from './resources.js';
 import { RetrievalReadCache, retrievalBodyBytes } from './retrievalReadCache.js';
 import { readExtractionProvenance } from '../extractionProvenance.js';
-import { cleanIndexText, exp } from './expFlags.js';
 import { normalizeEntityName } from './entities.js';
 import { graphRevisionFields } from './graphProjection.js';
 import type { JobHealth } from './jobHealth.js';
@@ -155,7 +154,7 @@ function utf8Page(text: string, requestedStart: number, requestedBytes: number):
     ...(end < bytes.length ? { next: end } : {}),
   };
 }
-const HNSW_SCHEMA = (): string => `DEFINE INDEX IF NOT EXISTS retrieval_vector_embedding ON TABLE retrieval_vector FIELDS embedding HNSW DIMENSION 384 TYPE ${exp.hnswType()} DIST COSINE;`;
+const HNSW_SCHEMA = `DEFINE INDEX IF NOT EXISTS retrieval_vector_embedding ON TABLE retrieval_vector FIELDS embedding HNSW DIMENSION 384 TYPE F32 DIST COSINE;`;
 // Only for searches inside the database. Fast search keeps its own indexes in memory and needs neither these nor graph_search_node.
 const TEXT_INDEXES = [['chunk_text', 'chunk'], ['source_body_text', 'source_body'], ['graph_search_text', 'graph_search_node']];
 const HNSW_SEARCH_EF = 400;
@@ -500,7 +499,7 @@ export class ResearchStore {
     if (this.wordsInMemory) {
       // Indexes of an older store stay until it is compacted.
     } else if (this.vectorBackend === 'hnsw' || this.vectorBackend === 'compact') {
-      await db.query(HNSW_SCHEMA().replace(/;$/, build)).collect();
+      await db.query(HNSW_SCHEMA.replace(/;$/, build)).collect();
     } else {
       await db.query('REMOVE INDEX IF EXISTS retrieval_vector_embedding ON TABLE retrieval_vector;').collect();
     }
@@ -1198,31 +1197,6 @@ export class ResearchStore {
     return await Promise.all(rows.map(async (revision) => await this.hydrateArtifactManifest(db, revision)));
   }
 
-  async catalogRevisionFields(revisionIds: string[]): Promise<Array<{ revision_id: string; fields?: Record<string, unknown> }>> {
-    const db = await this.open();
-    const [rows] = await db.query<[Array<{ revision_id: string; fields?: Record<string, unknown> }>]>(
-      'SELECT revision_id, fields FROM $ids WHERE id != NONE', { ids: revisionIds.map((id) => catalogRecordId('catalog_revision', id)) },
-    ).collect();
-    return rows;
-  }
-
-  // The start of each body, read by record id; bodies kept in chunks give their first chunk.
-  async blobTexts(blobIds: string[], chars = 2_000): Promise<Array<{ blob_id: string; text: string }>> {
-    const db = await this.open();
-    const [blobs] = await db.query<[Array<{ blob_id: string; storage?: string; text: string }>]>(
-      "SELECT blob_id, storage, string::slice(text ?? '', 0, $chars) AS text FROM $ids WHERE id != NONE",
-      { ids: blobIds.map((id) => catalogRecordId('content_blob', id)), chars },
-    ).collect();
-    const chunked = blobs.filter((blob) => blob.storage === 'chunks');
-    if (!chunked.length) return blobs;
-    const [chunks] = await db.query<[Array<{ blob_id: string; data_base64: string }>]>(
-      'SELECT blob_id, data_base64 FROM $ids WHERE id != NONE',
-      { ids: chunked.map((blob) => catalogRecordId('content_blob_chunk', `${blob.blob_id}\u00000`)) },
-    ).collect();
-    const first = new Map(chunks.map((chunk) => [chunk.blob_id, Buffer.from(chunk.data_base64, 'base64').toString('utf8').slice(0, chars)]));
-    return blobs.map((blob) => ({ blob_id: blob.blob_id, text: first.get(blob.blob_id) ?? blob.text }));
-  }
-
   // Revisions carry only the fields the graph reads; they are fetched in pages so the rest is released at once.
   async listCatalogGraphRecords(projectId: string): Promise<{
     assets: CatalogAssetRecord[];
@@ -1877,7 +1851,7 @@ export class ResearchStore {
   ): Promise<KnowledgeJobRecord | undefined> {
     const db = await this.open();
     const [rows] = await db.query<[KnowledgeJobRecord[]]>(
-      `SELECT * OMIT id FROM knowledge_job ${exp.legacyLanes() ? '' : 'WITH INDEX job_latest'}
+      `SELECT * OMIT id FROM knowledge_job WITH INDEX job_latest
        WHERE project_id = $project_id AND kind = $kind
        ORDER BY updated_at DESC LIMIT 1`,
       { project_id: projectId, kind },
@@ -1989,7 +1963,7 @@ export class ResearchStore {
         const payloadPath = resolve(graphRoot, projection.payload_file);
         if (payloadPath.startsWith(`${graphRoot}${sep}`)) await rm(payloadPath, { force: true });
       }
-      if (!exp.stableSearchRows(this.compacted)) await db.query(
+      if (!this.compacted) await db.query(
         'DELETE graph_search_node WHERE projection_id = $projection_id',
         { projection_id: projection.projection_id },
       ).collect();
@@ -1998,7 +1972,7 @@ export class ResearchStore {
   }
 
   private async replaceGraphSearchNodes(
-    db: Surreal, projection: GraphProjection, stable = exp.stableSearchRows(this.compacted), projectIds = projection.project_ids,
+    db: Surreal, projection: GraphProjection, stable = this.compacted, projectIds = projection.project_ids,
   ): Promise<void> {
     if (this.wordsInMemory) return;
     const included = new Set(projectIds);
@@ -2008,16 +1982,10 @@ export class ResearchStore {
         { projection_id: projection.projection_id },
       ).collect();
     }
-    const currentRevisions = exp.currentRevisionsOnly()
-      ? new Set(projection.edges.filter(edge => edge.type === 'CURRENT_REVISION').map(edge => edge.target))
-      : undefined;
     const rows = projection.nodes.filter((node) => (
-      node.project_id !== 'shared' && included.has(node.project_id) && (GRAPH_SEARCH_KINDS.has(node.kind) || (node as { searchable?: boolean }).searchable === true)
-      && (!currentRevisions || !node.revision_id || currentRevisions.has(node.node_id))
+      node.project_id !== 'shared' && included.has(node.project_id) && GRAPH_SEARCH_KINDS.has(node.kind)
     )).map((node) => {
-      const text = exp.cleanSearchText()
-        ? cleanIndexText(`${node.label}\n${node.text?.slice(0, 2_000) ?? ''}`)
-        : `${node.label}\n${node.text?.slice(0, 2_000) ?? ''}\n${node.source_id ?? ''}`;
+      const text = `${node.label}\n${node.text?.slice(0, 2_000) ?? ''}\n${node.source_id ?? ''}`;
       const key = stable ? `${node.project_id}\0${node.node_id}` : `${projection.projection_id}\0${node.node_id}`;
       return {
         id: new RecordId('graph_search_node', createHash('sha256').update(key).digest('hex')),
@@ -2228,9 +2196,8 @@ export class ResearchStore {
     const projectionIds = [...new Set(active.values())];
     if (!projectionIds.length) return [];
     const ranked = new Map<string, GraphSearchSeed>();
-    const stable = exp.stableSearchRows(this.compacted);
-    for (const rawQuery of queries) {
-      const query = exp.cleanSearchText() ? cleanIndexText(rawQuery) : rawQuery;
+    const stable = this.compacted;
+    for (const query of queries) {
       if (!query) continue;
       const [rows] = await db.query<[Array<{
         projection_id: string;
@@ -2241,7 +2208,7 @@ export class ResearchStore {
         `SELECT projection_id, project_id, node_id, search::score(0) AS score
          FROM graph_search_node
          WHERE project_id IN $project_ids ${stable ? '' : 'AND projection_id IN $projection_ids'}
-           AND text ${exp.ftMatch('graph')} $query
+           AND text @0@ $query
          ORDER BY score DESC LIMIT $limit`,
         { project_ids: projectIds, projection_ids: projectionIds, query, limit },
       ).collect();
@@ -2258,15 +2225,6 @@ export class ResearchStore {
       .slice(0, limit);
   }
 
-  async documentVectors(projectId: string): Promise<Array<{ source_id: string; embedding: number[] }>> {
-    const db = await this.open();
-    const [rows] = await db.query<[Array<{ source_id: string; embedding: number[] }>]>(
-      "SELECT source_id, embedding FROM retrieval_vector WHERE project_id = $project_id AND source_family = 'document'",
-      { project_id: projectId },
-    ).collect();
-    return rows;
-  }
-
   async ensureGraphSearchIndexes(projectIds: string[]): Promise<number> {
     if (!projectIds.length) return 0;
     const db = await this.open();
@@ -2281,7 +2239,7 @@ export class ResearchStore {
     let indexed = 0;
     for (const projectionId of projectionIds) {
       const [counts] = await db.query<[Array<{ count: number }>]>(
-        exp.stableSearchRows(this.compacted)
+        this.compacted
           ? `SELECT count() AS count FROM graph_search_node WHERE project_id IN (SELECT VALUE project_id FROM project
              WHERE active_graph_projection_id = $projection_id) GROUP ALL`
           : "SELECT count() AS count FROM graph_search_node WHERE projection_id = $projection_id AND index_version = 'catalog-v2' GROUP ALL",
@@ -3944,7 +3902,7 @@ export class ResearchStore {
     // A project filter inside the kNN operator is slow. Search all projects wider and filter here: the nearest
     // distinct sources are the same whenever the wider search already holds enough of them.
     const queryWide = async (): Promise<KnnRow[] | undefined> => {
-      for (const k of exp.legacyLanes() ? [] : WIDE_KNN) {
+      for (const k of WIDE_KNN) {
         const [near] = await db.query<[Array<KnnRow & { embedding_model: string }>]>(
           `SELECT item_id, project_id, source_family, source_id, title, url, content_hash,
              span_start, span_end, role, embedding_model,
@@ -3985,7 +3943,7 @@ export class ResearchStore {
     const db = await this.open();
     const [rows] = await db.query<[Array<{ content_hash: string; score: number }>]>(
       `SELECT content_hash, search::score(0) AS score
-       FROM source_body WHERE text ${exp.ftMatch()} $query AND ($unscoped OR content_hash IN $hashes)
+       FROM source_body WHERE text @0@ $query AND ($unscoped OR content_hash IN $hashes)
        ORDER BY score DESC, content_hash ASC LIMIT $limit`,
       { query, limit: Math.min(Math.max(limit * 20, 100), 500), unscoped: !scope, hashes: scope?.content_hashes ?? [] },
     ).collect();
@@ -4024,7 +3982,7 @@ export class ResearchStore {
         .filter((entry) => entry.project_id === projectId && entry.active === true && entry.searchable === true)
         .sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0))];
     };
-    const [entries] = !scope && !exp.legacyLanes() ? await lookup() : await db.query<[SourceEntry[]]>(
+    const [entries] = !scope ? await lookup() : await db.query<[SourceEntry[]]>(
       `SELECT entry_id, root, path, content_hash, role, source_map_id FROM project_source_entry
        WHERE project_id = $project_id
          AND active = true AND searchable = true AND content_hash IN $hashes
@@ -4085,23 +4043,11 @@ export class ResearchStore {
     const chunkLimit = Math.min(100, limit * 4);
     const byteOrder = (left: string, right: string) => (left < right ? -1 : left > right ? 1 : 0);
     // Membership filtering in SurrealQL scans the id list per match; filtering the matches here returns the same rows far faster.
-    const [rows] = !memberships.length ? [[] as ChunkHit[]] : exp.legacyLanes() ? await db.query<[ChunkHit[]]>(
-      `SELECT document_id, chunk_index, title, url, content_hash, search::score(0) AS score
-       FROM chunk
-       WHERE text ${exp.ftMatch()} $query
-         AND document_id IN $document_ids
-         AND chunk_set_id = $active_memberships[document_id].active_chunk_set_id
-       ORDER BY score DESC, document_id ASC, chunk_index ASC LIMIT $chunk_limit`,
-      {
-        query, chunk_limit: chunkLimit,
-        document_ids: memberships.map((row) => row.document_id),
-        active_memberships: Object.fromEntries(memberships.map((row) => [row.document_id, row])),
-      },
-    ).collect() : await (async () => {
+    const [rows] = !memberships.length ? [[] as ChunkHit[]] : await (async () => {
       const active = new Map(memberships.map((row) => [row.document_id, row.active_chunk_set_id]));
       const [matches] = await db.query<[ChunkHit[]]>(
         `SELECT document_id, chunk_index, title, url, content_hash, chunk_set_id, search::score(0) AS score
-         FROM chunk WHERE text ${exp.ftMatch()} $query`,
+         FROM chunk WHERE text @0@ $query`,
         { query },
       ).collect();
       return [matches.filter((row) => active.has(row.document_id) && active.get(row.document_id) === row.chunk_set_id)
@@ -4205,7 +4151,7 @@ export class ResearchStore {
     const inScope = scope && new Set(scope.content_hashes);
     let ranks = [...totals].filter(([hash]) => paths?.has(hash) && (!inScope || inScope.has(hash))).map(([content_hash, score]) => ({ content_hash, score }))
       .sort((left, right) => right.score - left.score || (left.content_hash < right.content_hash ? -1 : 1)).slice(0, 500);
-    if (exp.passages(this.compacted) && ranks.length) ranks = await this.rescoreByPassage(ranks, words,
+    if (this.compacted && ranks.length) ranks = await this.rescoreByPassage(ranks, words,
       words.map(forms => Math.max(...forms.map(form => sourceRows.get(form)?.length ?? 0))), 50);
     const sources = await this.searchProjectSources(projectId, snapshotId, '', limit, async () => ranks, scope);
     return { documents, sources };

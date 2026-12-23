@@ -2,11 +2,10 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, it } from 'vitest';
+import { expect, it } from 'vitest';
 import { functionCards } from '../src/research/functionCards.js';
 import { ResearchService } from '../src/research/service.js';
 
-afterEach(() => { delete process.env.SURF_EXP_FUNCTION_CARDS; delete process.env.SURF_EXP_ANY_WORDS; });
 const symbol = (id: string, entry: string, name: string, start_line: number, end_line: number) => ({ symbol_id: id, project_id: 'p',
   source_entry_id: entry, language: 'python', kind: 'function' as const, name, start_line, end_line, start_column: 0, end_column: 0 });
 
@@ -24,7 +23,6 @@ it('describes a function by place, split name, comment and body, and marks copie
 });
 
 it('finds a function by its words and returns copies once', async () => {
-  process.env.SURF_EXP_FUNCTION_CARDS = 'words'; process.env.SURF_EXP_ANY_WORDS = '1';
   const root = await mkdtemp(join(tmpdir(), 'surf-cards-')), source = join(root, 'repo');
   mkdirSync(join(source, 'x'), { recursive: true });
   const code = 'export function mergeOverlappingIntervals(rows: number[][]): number[][] {\n  // sweep from the left\n  return rows.sort((a, b) => a[0] - b[0]);\n}\n';
@@ -56,8 +54,7 @@ it('writes the function texts of a project that was indexed before they existed'
     await service.waitForIdle();
     const store = service.maintenanceStore();
     expect(await store.searchFunctionCards('p', [['intervals']], 5)).toHaveLength(0);
-    process.env.SURF_EXP_FUNCTION_CARDS = 'words';
-    (service as unknown as { recoveredDirtyProjects: boolean }).recoveredDirtyProjects = false;
+    Object.assign(service, { fast: true, recoveredDirtyProjects: false });
     await service.listProjects();
     await service.waitForIdle();
     expect(await store.searchFunctionCards('p', [['intervals']], 5)).toHaveLength(1);
