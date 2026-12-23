@@ -487,6 +487,7 @@ function buildDeps(): Deps {
 const server = new McpServer({ name: NAME, version: VERSION }, {
   instructions:
     'Choose by source: new public information -> search (one query) or search_parallel (2-12 queries), with extract_mode when reading is needed; known public URL -> extract; indexed local knowledge -> project_memory_search, never live web. If local tools are absent, Auto Ontology must be enabled; do not substitute live search. ' +
+    'Write Google queries as a few plain keywords, not as instructions; use site: and quotes only when a plain search is not enough. ' +
     'Known stored record -> project_memory get with query or bounded spans; project overview -> context; complete-population counts/calculations -> aggregate, not top-k hits. ' +
     'Ranking is automatic: live-only search uses BM25/RRF without E5; local search adds configured E5/vector and graph lanes before final ranking. Batch related angles with query_variants and independent questions with queries. ' +
     'Document reading uses native parsers and configured CPU LiteParse OCR, not an external vision model by default. Check extraction_quality, quality_reason and degraded_lanes; unread images and missing text are not evidence. Read another captured span before repeating discovery. ' +
@@ -567,7 +568,7 @@ const ParallelSearchExtractionFields = {
 };
 
 const SearchInput = {
-  query: z.string().min(1).max(400).describe('Google search query. Use site: filters and quotes for exact match.'),
+  query: z.string().min(1).max(400).describe('Google search query in the short form people type: the name of the thing and what you want to know about it, usually 3 to 8 words, in the language of the pages you expect. Leave out instructions and filler such as "primary paper" or "official source". Start without operators, because site: and several quoted phrases often leave only one or two results. Add one site: (with a colon) or one quoted phrase when you need a single site or an exact string, or when the plain search was too broad.'),
   query_variants: z.array(z.string().min(1).max(400)).max(19).optional().describe('Other wordings of the question for the stored project knowledge that project_id adds. Google gets only query. Send up to three with every project_id: a plain English version, likely technical words or identifiers, and another wording without site: or quotes.'),
   limit: z.number().int().min(1).max(20).default(10).describe('Maximum results. Integer 1-20, default 10.'),
   ...SingleSearchExtractionFields,
@@ -582,7 +583,7 @@ const ScholarSearchInput = {
 
 const SearchParallelInput = {
   research_goal: z.string().min(1).max(400).optional().describe('Original multi-part question. Decompose it into complementary queries (one subquestion per query), preserving named entities, versions and constraints. No internal LLM or extra queries are invoked. meta.evidence reports source availability per query, not factual answerability.'),
-  queries: z.array(z.string().min(1).max(400)).min(2).max(12).describe('2-12 independent live queries.'),
+  queries: z.array(z.string().min(1).max(400)).min(2).max(12).describe('2-12 independent live queries, each written like query in search: 3 to 8 plain words, operators only when needed. Make each one ask something different, not the same words with another site: filter.'),
   query_variants: z.array(z.array(z.string().min(1).max(400)).max(19)).max(12).optional().describe('Other wordings for the stored project knowledge that project_id adds: one list for each entry of queries, in the same order, [] for none. Google gets only queries. Up to three per query, as in search.'),
   limit: z.number().int().min(1).max(20).default(10).describe('Maximum results per query. Integer 1-20, default 10.'),
   ...ParallelSearchExtractionFields,

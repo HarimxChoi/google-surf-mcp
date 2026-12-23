@@ -34,6 +34,7 @@
 - Resume a failed catalog-index job through queued/running on idempotent replay without creating a new catalog revision or operation.
 
 ### Changed
+- The tool descriptions ask for short plain Google queries, with `site:` or quotes only when a plain search is not enough.
 - Update MCP, HTTP, validation, PDF, browser and test dependencies; refresh transitive security patches without changing the SurrealDB engine or Tree-sitter ABI.
 - Require Node.js 22.12+ and test Node 22/24 on both Linux and Windows with current GitHub Actions runtimes.
 - Expose passive embedding residency, cache and inference diagnostics, and record cold/database/index/query/reopen memory stages in the soak probe.
