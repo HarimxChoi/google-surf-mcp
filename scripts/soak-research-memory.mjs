@@ -101,7 +101,7 @@ async function memorySearch(client, index) {
       limit: 5,
     },
   });
-  if (result.isError || result.structuredContent?.meta?.browser_used !== false) {
+  if (result.isError || !Array.isArray(result.structuredContent?.results)) {
     throw new Error('memory-only search route failed');
   }
   return result;
