@@ -2,63 +2,60 @@
 
 ## [1.2.0]
 
+The goal of this version is faster search and fewer tokens without losing accuracy.
+
 ### Added
-- `search` and `search_parallel` return Google's AI answer as `ai_answer` when Google shows one, with the pages it names as numbered sources. It is shortened to fit the reply. `search_parallel` reads it for the first query, or for up to three chosen with `ai_answer_for`. A search waits up to 4.5 seconds for it, and not at all when Google prepares none. `SURF_AI_ANSWER=false` turns it off.
-- `SURF_RESEARCH_FAST_SEARCH` (on by default): search one or several projects from indexes in memory with a copy on disk, find code by the words of its functions, files and settings, and compare all document vectors exactly.
-- Local search over several projects ranks matches of the same kind together by score, and adds what the other projects know about the same paper, address or named entity.
-- `memory compact` cleans and rebuilds the local database in one run without touching the old copy: it drops unused rows, merges repeated facts, deletes failed and outdated jobs, indexes everything that is not indexed yet and builds graphs and search files again.
-- `query_variants` in `search` and `search_parallel`: other wordings of a question for the stored knowledge that `project_id` adds. Google gets only the query.
-- Automatic compaction of a large database from an earlier version when it is not in use, with desktop and tool notices. A request interrupts it, the old copy is kept, and `SURF_RESEARCH_AUTO_COMPACT=false` turns it off.
-- `job requeue`, and job and build state in `doctor`.
-- A Korean question also finds English text and code: its words are looked up in a built-in list of about 900 technical terms when no English wording is given.
-- `meta.search_hint` asks for an English wording when a question in another script comes without one.
+- Google's AI answer: `search` and `search_parallel` return it as `ai_answer` with its source links. `search_parallel` gets it only for the first query, and you can choose up to 3 queries with `ai_answer_for`. It can take up to 4.5 seconds. If Google doesn't prepare an answer, there is no wait. `SURF_AI_ANSWER=false` turns it off.
+- Fast search (`SURF_RESEARCH_FAST_SEARCH`, on by default): It keeps the indexes in memory and saves a copy on disk. It also finds code by the words of its functions, files and settings.
+- Search in several projects: It ranks all matches together by score. It also shows what other projects know about the same paper, address or name.
+- `memory compact`: It cleans and rebuilds the local database in one run. It removes unused rows, merges repeated facts and deletes old jobs. The old copy is not touched.
+- Automatic compaction: A large database from an older version is compacted when you are not using it. If a request comes in, it stops and answers first. The old copy is kept. `SURF_RESEARCH_AUTO_COMPACT=false` turns it off.
+- `query_variants` in `search` and `search_parallel`: You can send other wordings of a question for the saved knowledge of a project. Google gets only the query.
+- Korean questions: Many saved texts are English, so Korean questions missed them. So I added a list of about 900 technical terms. It works when there is no English wording.
+- `meta.search_hint`: It asks for an English wording if a question in another language comes without one.
+- `job requeue`: It runs stopped jobs again. `doctor` also shows the state of jobs and the build.
 
 ### Fixed
-- Keep search results whose address Google hides behind a redirect link. They were dropped before. Links are now followed one at a time until Google asks to verify the visitor; the rest keep the Google link and the name of the site. They are not stored as sources, and `extract` answers `ADDRESS_HIDDEN` when Google does not open one.
-- The first search of a large project takes about half the time: word indexes are built with a faster splitter that gives the same words, function texts are read in ranges, and the lanes and the model load side by side.
-- Search indexes of a changed project are built in the background after indexing instead of during the next question.
-- An English word with a Korean ending, as in "GPU에서", matches the English word.
-- `extract` reads an HTML page from the response it already has and opens the browser only when the page needs it (thanks to KoscheiiB, #18 and #19). Pages whose scripts add tables or later fragments still use the browser, and `refresh=true` always does.
-- Open the database again after a power cut when another program got the process ID of the old worker.
-- A request that meets the database worker while it stops goes to the next worker instead of failing.
-- Close the embedded database after the queries that are on their way; the engine could stop the whole process otherwise.
-- Wait for the data of a page that shows little text before reading it in the browser.
-- `search` and `search_parallel` take stored knowledge from the same indexes as `project_memory_search` instead of building the combined graph of all selected projects, and find code from plain questions. Live pages and stored items now share the results equally.
-- `rebuild` and `sync` with `wait_for_completion=true` return when the files can be searched. A search before that reports the missing code in `degraded_lanes`.
-- Read each long text once in the tokenizer; the time grew with the square of the length before.
-- Finish background jobs across restarts and memory drains: publish indexes in small transactions, keep progress, limit repeated interrupted runs, and index records before long code jobs.
-- Avoid lookups that silently lost rows (an indexed condition with further conditions and a limit): duplicate metadata facts, source checks, old code rows and filtered vector search were affected.
-- Index a document again when its text goes back to an earlier version; the index job stopped with an error before.
-- Read source bodies by record id in pages, so that large projects no longer reach the query time limit.
-- Keep one forgotten project with unfinished jobs from stopping the recovery of all others.
-- Replace oversized Codex tool output without rejecting nested code-mode promises; retain redaction, output budgets and original command exit codes.
-- Allow event-driven process waits and literal source searches in the shell guard while retaining executable polling-loop detection.
-- Serialize only graph publication across project scopes and reconcile projection status transactionally without rewriting unchanged active rows.
-- Share metadata-only source BM25 ranks across project scopes, hydrate only selected code bodies, bound project reads to two, and skip HNSW for empty model scopes.
-- Rank all vectors exactly for scopes up to 1,024 vectors to avoid selective global-HNSW walks; larger scopes retain HNSW and the model/index format is unchanged.
-- Prioritize foreground retrieval over queued background work and check broker memory pressure periodically even when no client requests arrive.
-- Hydrate exact/vector results using indexed document/hash pairs and primary source/body record IDs rather than full-table IN scans; retain active-source and stale-hash checks, with native EXPLAIN and empty/mismatched-reference regressions.
-- Match BM25 hits to their own current or legacy chunk set using one project-membership read; remove repeated per-hit project subqueries and exclude staged/obsolete/other-project hits without changing BM25 scoring.
-- Use document-and-active-set equality predicates for bounded chunk reads, so the existing composite index is used instead of a full-table scan for each membership batch; verify the native query plan including legacy chunks and 250/251 boundaries.
-- Replace repeated whole-project chunk subqueries with bounded membership reads and per-document active-chunk-set matching; do not read chunk bodies twice during retrieval publication.
-- Keep legacy unversioned chunks isolated from staged replacements and prevent another document's active chunk-set ID from admitting obsolete chunks.
-- Resume a failed catalog-index job through queued/running on idempotent replay without creating a new catalog revision or operation.
+- Google results: Google hides many addresses behind its redirect link, and those results were dropped. Now they stay with the Google link and the site name. When Google asks for a human check, the server stops opening links. `extract` returns `ADDRESS_HIDDEN` if a link can't be opened.
+- First search: It takes about half the time when a large project has no saved index.
+- Search indexes are rebuilt in the background after a project changes. So the next question doesn't wait for them.
+- English words with a Korean ending like "GPU에서" match the English word.
+- `extract` reads HTML from the first response and opens the browser only when the page needs it (thanks to KoscheiiB, #18 and #19). Pages that load tables with scripts still use the browser. `refresh=true` always uses it.
+- `extract` waits for the data of a page that shows only a little text.
+- `search` and `search_parallel` use the same indexes as `project_memory_search`. So they find code from plain questions. Web pages and saved items share the results equally.
+- `rebuild` and `sync` with `wait_for_completion=true` return only when the files can be searched. Before that, `degraded_lanes` shows that code is missing.
+- The database opens again after a power cut, even if another program got the old process ID.
+- A request that meets a stopping worker goes to the next worker. It failed before.
+- The database closes after running queries finish. The engine could stop the whole process before.
+- Background jobs continue after a restart. They save progress in small steps, and a job that keeps stopping doesn't run forever.
+- Some lookups lost rows without an error (an indexed condition with more conditions and a limit). Metadata facts, source checks, old code rows and filtered vector search had this problem.
+- A document is indexed again when its text goes back to an older version. The job stopped with an error before.
+- Large projects don't reach the query time limit when they read source files.
+- One forgotten project with unfinished jobs doesn't block the recovery of other projects.
+- The tokenizer reads each long text only once. Long texts were very slow before.
+- Codex hooks: Oversized tool output is replaced without breaking nested calls. Secrets stay hidden and exit codes stay the same.
+- Shell guard: It allows waiting for a process and searching source files. It still blocks polling loops.
+- Search runs before background work, and memory is checked even when there are no requests.
+- Search reads only the rows it needs with an index, not the whole table. The scores are the same.
+- Vectors are compared exactly for up to 1,024 vectors. Larger projects still use HNSW.
+- Old chunks and chunks of other documents don't appear in results.
+- A failed catalog job can run again without a new revision.
+- Graphs of several projects are published one at a time, and unchanged rows are not written again.
 
 ### Changed
-- `extract` stores the whole text and returns its main points: the passages for `query`, or the beginning and what each section is about. `max_chars` sets the length, and `response_content=full` returns the text from its beginning as before.
-- A page that a project read within a day comes from the store instead of the web, also after a restart. `refresh=true` downloads it again.
-- `extract_mode=abstract` and `mode=abstract` read the text of the downloaded page instead of only the description it gives of itself.
-- Replies leave out the addresses of links and pictures inside a text, and the layout spaces of PDF text. `links=true` keeps the addresses. Offsets and stored quotes still refer to the stored text.
-- Every query is searched once a day. `search` and `search_parallel` share the results, a whole page of them is kept for later requests, and only queries without results are sent again.
-- Answers of the search tools, `extract` and project reads leave out repeated ids, hashes, offsets, timings and other figures that no next step uses. `meta` appears only when something needs attention. `SURF_RESPONSE_DETAILS=true` returns everything, and `google-surf-collect` sets it for its files.
-- `project_memory_search` gives the first three results more text than the rest and shortens texts before it leaves out results, so all requested results arrive in a smaller answer.
-- `extract` returns `evidence_ranges` pairs, which `exclude_ranges` accepts, instead of `evidence_spans`.
-- Shorter tool descriptions and input schemas; the smoke check limits their size. Repeated forms of `project_memory` are listed once and still checked in full.
-- Write receipts leave out what repeats the request.
-- The tool descriptions ask for short plain Google queries, with `site:` or quotes only when a plain search is not enough.
-- Update MCP, HTTP, validation, PDF, browser and test dependencies; refresh transitive security patches without changing the SurrealDB engine or Tree-sitter ABI.
-- Require Node.js 22.12+ and test Node 22/24 on both Linux and Windows with current GitHub Actions runtimes.
-- Expose passive embedding residency, cache and inference diagnostics, and record cold/database/index/query/reopen memory stages in the soak probe.
+- `extract` saves the full text and returns only the main points. With `query`, it returns the matching parts. Without it, it returns the beginning and the first sentences of the main sections. `max_chars` sets the length. `response_content=full` returns the text from the beginning (up to 50,000 characters).
+- Saved pages: If a project read a page within one day, it comes from the database. `refresh=true` reads it again.
+- Saved searches: The same query is searched once a day. `search` and `search_parallel` share the results.
+- `abstract` mode reads the text of the page. It returned only the page description before.
+- Link addresses and PDF layout spaces are not in the answers. `links=true` keeps the addresses. The saved text and quotes are the same.
+- Answers don't have repeated ids, hashes, offsets and timings. `meta` appears only when you need to check something. `SURF_RESPONSE_DETAILS=true` returns everything, and `google-surf-collect` uses it for its files.
+- `project_memory_search` returns all requested results. The first 3 results have more text than the others.
+- `extract` returns `evidence_ranges` and not `evidence_spans`. You can copy them to `exclude_ranges`.
+- Tool descriptions are 29% smaller, and a smoke test checks their size.
+- Tool descriptions ask for short plain Google queries. Use `site:` or quotes only when a plain search is not enough.
+- Node.js 22.12 or later is required. CI tests Node 22 and 24 on Linux, Windows and macOS.
+- MCP, HTTP, validation, PDF, browser and test packages are updated. The SurrealDB engine is the same.
+- `health` shows if the embedding model is loaded.
 
 ## [0.9.5]
 
