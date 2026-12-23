@@ -2,6 +2,7 @@ export interface SearchResult {
   title: string;
   url: string;
   description: string;
+  site?: string;
 }
 
 export interface SearchResponse {
@@ -113,6 +114,7 @@ export type ErrorCode =
   | 'QUERY_CANCELLED'
   | 'EXTRACT_FAILED'
   | 'PRIVATE_ADDRESS'
+  | 'ADDRESS_HIDDEN'
   | 'PROFILE_MISSING'
   | 'PARSER_STALE'
   | 'RATE_LIMITED'

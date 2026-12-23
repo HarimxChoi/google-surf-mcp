@@ -27,7 +27,6 @@ describe('checkUrlAsync (DNS rebinding defense)', () => {
   });
 
   it('public hosts pass (real DNS resolve OK)', async () => {
-    // example.com resolves to public IP
     const result = await checkUrlAsync('https://example.com');
     // public host normally returns null; allow either verdict for CI variance
     expect([null, 'resolved to private address']).toContain(result);

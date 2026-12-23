@@ -46,7 +46,6 @@ function newestChange(root: string): number {
   return newest;
 }
 
-// Tells a process that runs old code: replaced on disk since it started, or built before the source next to it changed.
 export function buildStatus(root = dirname(fileURLToPath(import.meta.url)), loaded = buildId): {
   build_id: string; built_at: string; restart_needed: boolean; rebuild_needed: boolean; source_changed_at?: string;
 } {

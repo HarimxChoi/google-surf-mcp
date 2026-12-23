@@ -9,6 +9,7 @@ import {
 } from './integration.js';
 import { ResearchService } from './service.js';
 import { autoCompactNotice } from './autoCompact.js';
+import { wordingHint } from './service/queries.js';
 
 interface SearchArgs {
   query: string;
@@ -85,9 +86,13 @@ function attachResearchContext(
   return formatToolResponse({ ...result.structuredContent, research_context: context });
 }
 
-function withNotice(service: ResearchService, result: CallToolResult): CallToolResult {
-  const notice = result.isError || !result.structuredContent ? undefined : autoCompactNotice(service.status().root);
-  return notice ? formatToolResponse({ ...result.structuredContent, meta: { ...result.structuredContent!.meta as Record<string, unknown>, notice } }) : result;
+function withNotice(service: ResearchService, result: CallToolResult, hint?: string): CallToolResult {
+  if (result.isError || !result.structuredContent) return result;
+  const notice = autoCompactNotice(service.status().root);
+  if (!notice && !hint) return result;
+  return formatToolResponse({ ...result.structuredContent, meta: {
+    ...result.structuredContent.meta as Record<string, unknown>, ...(notice ? { notice } : {}), ...(hint ? { search_hint: hint } : {}),
+  } });
 }
 
 function withWarnings(result: CallToolResult, warnings: Set<string>): CallToolResult {
@@ -199,7 +204,6 @@ export async function runSearchWithResearch(
     : Promise.resolve(undefined);
   let live = await runLive(args.limit);
   const local = await localPromise;
-  // An unfinished code index or a timed-out lane: stored results are there, but not all of them.
   if (local?.degraded_lanes.length) warnings.add('local_retrieval_partial');
   const context = await contextPromise;
   let rounds = 1;
@@ -237,7 +241,7 @@ export async function runSearchWithResearch(
   return withNotice(service, withWarnings(attachResearchContext(formatToolResponse({
     ...withMode.structuredContent,
     meta: { ...meta, research_rounds: rounds },
-  }), context), warnings));
+  }), context), warnings), local && wordingHint([args]));
 }
 
 function parallelLocalResponse(
@@ -382,7 +386,7 @@ export async function runParallelWithResearch(
   return withNotice(service, withWarnings(attachResearchContext(
     attachRetrievalMode(receipt ? attachReceipt(result, receipt) : result, args.retrieval_mode),
     context,
-  ), warnings));
+  ), warnings), local.size ? wordingHint(args.queries.map((query, index) => ({ query, query_variants: args.query_variants?.[index] }))) : undefined);
 }
 
 export async function captureOnly(

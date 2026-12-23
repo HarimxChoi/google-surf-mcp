@@ -7,8 +7,9 @@ import {
   clearProfileLocks, detectBlock, dismissConsent, killZombieChromium,
 } from './browser.js';
 import {
-  CaptchaError, pickAndScoreResults, type SearchOptions, type SearchOutcome,
+  CaptchaError, pickAndScoreResults, withAiAnswer, type SearchOptions, type SearchOutcome,
 } from './search.js';
+import { expectAiAnswer } from './aiAnswer.js';
 import { readScholarResultsPage, type ScholarResult } from './scholar.js';
 
 const GOOGLE_HOST = 'www.google.com';
@@ -107,7 +108,8 @@ interface NativeSession {
 export function buildGoogleSearchUrl(query: string, limit: number, locale?: string): string {
   const url = new URL('https://www.google.com/search');
   url.searchParams.set('q', query);
-  url.searchParams.set('num', String(limit));
+  // Google shows no AI answer on a page of fewer than ten results.
+  url.searchParams.set('num', String(Math.max(10, limit)));
   const language = locale?.split(/[-_]/)[0];
   if (language) url.searchParams.set('hl', language);
   return url.toString();
@@ -306,7 +308,7 @@ export class NativeChromeBrowser implements NativeBrowserHandle {
           if (index >= queries.length) return;
           const query = queries[index];
           try {
-            rows[index] = { query, outcome: await this.searchOnPage(query, limit, opts, lane) };
+            rows[index] = { query, outcome: await this.searchOnPage(query, limit, { ...opts, aiAnswer: opts.aiAnswerFor?.includes(index) }, lane) };
           } catch (error) {
             if (error instanceof CaptchaError) {
               fatal = error;
@@ -378,11 +380,12 @@ export class NativeChromeBrowser implements NativeBrowserHandle {
       if (await detectBlock(page)) {
         throw new CaptchaError('native-after-search', NATIVE_CAPTCHA_ACTION);
       }
-      return await pickAndScoreResults(page, limit, {
+      const outcome = await pickAndScoreResults(page, limit, {
         locale: opts.locale,
         healing: opts.healing,
       });
-    });
+      return opts.aiAnswer ? await withAiAnswer(page, outcome) : outcome;
+    }, opts.aiAnswer);
   }
 
   private async withPage<T>(
@@ -390,6 +393,7 @@ export class NativeChromeBrowser implements NativeBrowserHandle {
     hostname: string,
     lane: number,
     read: (page: Page) => Promise<T>,
+    aiAnswer = false,
   ): Promise<T> {
     const { session, created } = await this.ensureSession();
     let page: Page | undefined;
@@ -398,6 +402,7 @@ export class NativeChromeBrowser implements NativeBrowserHandle {
       if (!created || lane !== 0
         || !matchesRequestedPage(page.url(), targetUrl) && !isSearchGate(page.url())) {
         await this.waitForNavigationSlot();
+        if (aiAnswer) expectAiAnswer(page);
         await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 12_000 });
       }
       return await read(page);

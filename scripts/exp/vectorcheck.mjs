@@ -1,0 +1,16 @@
+// Test copies only: stored vectors against the same texts encoded again, alone and in batches. usage: node vectorcheck.mjs <store copy>
+import { createHash } from 'node:crypto'; import { ResearchService } from '../../build/research/service.js'; import { DEFAULT_RESEARCH_VECTOR_MODEL } from '../../build/research/dense.js';
+const root = process.argv[2]; if (/google-surf-mcp[\\/]research/.test(root)) throw new Error('refusing the live store');
+setInterval(() => {}, 1000); const T = Date.now(), s = new ResearchService({ enabled: true, root, vectorModel: DEFAULT_RESEARCH_VECTOR_MODEL, vectorThreads: 4, queryTimeoutMs: Infinity, openTimeoutMs: 90_000 });
+const db = await s.maintenanceStore().open(), q = async (x, v) => (await db.query(x, v).collect())[0], old = s.embeddings.modelId();
+const cos = (a, b) => { let d = 0, x = 0, y = 0; for (let i = 0; i < a.length; i++) { d += a[i] * b[i]; x += a[i] ** 2; y += b[i] ** 2; } return d / Math.sqrt(x * y); };
+console.log(JSON.stringify(await q('SELECT embedding_model, count() AS n FROM retrieval_vector GROUP BY embedding_model')), 'open', Date.now() - T);
+const groups = (await q('SELECT project_id, source_family, count() AS n FROM retrieval_vector WHERE embedding_model = $old GROUP BY project_id, source_family', { old })).sort((a, b) => a.n - b.n), all = [];
+for (const [gi, g] of groups.entries()) { if (Date.now() - T > 70_000) break; const states0 = await s.store.listRetrievalItemStates(g.project_id, g.source_family); if (!states0.length) continue;
+  const items = new Map((await s.buildRetrievalItems(g.project_id, g.source_family)).map(i => [i.item_id, i])), states = states0.filter(x => items.has(x.item_id) && x.text_hash === createHash('sha256').update(items.get(x.item_id).text).digest('hex')); if (!states.length) continue;
+  const step = Math.max(1, Math.floor(states.length / 10)), wanted = states.filter((_, i) => i % step === 0).slice(0, 10).map(x => x.item_id), stored = await q('SELECT item_id, embedding FROM retrieval_vector WHERE project_id = $p AND embedding_model = $old AND item_id IN $wanted', { p: g.project_id, old, wanted }); if (!stored.length) continue;
+  const texts = stored.map(r => items.get(r.item_id).text), batch = await s.embeddings.embedPassages(texts), alone = []; for (const t of texts) alone.push((await s.embeddings.embedPassages([t]))[0]);
+  const rows = stored.map((r, i) => ({ g: gi, len: texts[i].length, batch: cos(r.embedding, batch[i]), alone: cos(r.embedding, alone[i]), between: cos(batch[i], alone[i]), other: cos(r.embedding, alone[(i + 1) % alone.length]) })); all.push(...rows);
+  console.log(`group ${gi} ${g.source_family} n ${g.n} checked ${rows.length} lowest: in batch ${Math.min(...rows.map(r => r.batch)).toFixed(4)} alone ${Math.min(...rows.map(r => r.alone)).toFixed(4)} | batch against alone ${Math.min(...rows.map(r => r.between)).toFixed(4)} | a different text, highest ${Math.max(...rows.map(r => r.other)).toFixed(4)}`); }
+const sorted = k => all.map(r => r[k]).sort((a, b) => a - b); for (const k of ['batch', 'alone', 'between']) { const v = sorted(k); console.log(k, 'n', v.length, 'lowest five', v.slice(0, 5).map(x => x.toFixed(4)).join(' '), 'median', v[v.length >> 1]?.toFixed(4), 'below .99:', v.filter(x => x < .99).length); }
+process.exit(0);

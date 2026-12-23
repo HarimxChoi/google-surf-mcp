@@ -1,3 +1,6 @@
+import { englishWords } from './koreanTerms.js';
+import { tokens, WordTable } from './wordTable.js';
+
 // Partial keyword matching: every content word is looked up on its own and the BM25 scores are summed,
 // because one OR query over the full-text index takes minutes.
 const STOP = new Set(('a an and are as at be but by can do does for from had has have how if in into is it its me my no not of on or our over so such '
@@ -13,16 +16,24 @@ function forms(word: string): string[] {
     if (word.length > 5 && word.endsWith('ing')) out.push(word.slice(0, -3), `${word.slice(0, -3)}e`);
     if (word.length > 4 && word.endsWith('ed')) out.push(word.slice(0, -2), word.slice(0, -1));
   } else if (/^[가-힣]{3,}$/u.test(word) && PARTICLE.test(word)) out.push(word.replace(PARTICLE, ''));
+  else {
+    const foreign = /^([a-z\d]+)[가-힣]+$/u.exec(word)?.[1];
+    if (foreign) out.push(...forms(foreign));
+  }
   return [...new Set(out)].filter(form => form.length > 1);
 }
 
-// One entry per content word, holding the spellings that count as that word.
-export function queryWords(query: string, limit = 14): string[][] {
+export function queryWords(query: string, limit = 14, english = false): string[][] {
   // A single term is an exact lookup (an identifier, a file name): all of its parts must match.
   const single = query.trim();
   if (single && !/\s/.test(single) && !(/^\p{L}+$/u.test(single) && !/\p{Ll}\p{Lu}/u.test(single))) return [[single]];
   const words = query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-  return [...new Set(words)].filter(word => word.length > 1 && !STOP.has(word)).slice(0, limit).map(forms);
+  const chosen = [...new Set(words)].filter(word => word.length > 1 && !STOP.has(word)).slice(0, limit);
+  if (!english) return chosen.map(forms);
+  return chosen.flatMap(word => {
+    const [first = [], ...others] = englishWords(word);
+    return [[...forms(word), ...first], ...others];
+  });
 }
 
 export async function mapLimited<T, R>(items: T[], size: number, run: (item: T) => Promise<R>): Promise<R[]> {
@@ -34,7 +45,6 @@ export async function mapLimited<T, R>(items: T[], size: number, run: (item: T) 
   return results;
 }
 
-// Sums, over the words, the best score among each word's spellings.
 export function sumWordScores<T>(words: string[][], found: Map<string, T[]>, key: (row: T) => string | undefined, score: (row: T) => number) {
   const total = new Map<string, { row: T; score: number }>();
   for (const spellings of words) {
@@ -53,7 +63,6 @@ export function sumWordScores<T>(words: string[][], found: Map<string, T[]>, key
   return [...total.entries()].sort((left, right) => right[1].score - left[1].score || (left[0] < right[0] ? -1 : 1));
 }
 
-// In-memory word index over file paths; paths are not part of the full-text index.
 export class PathIndex {
   private readonly words = new Map<string, string[]>();
   private readonly files = new Set<string>();
@@ -78,18 +87,12 @@ export class PathIndex {
   }
 }
 
-// Same splitting as the database analyzer: spaces, letter/digit/punctuation runs, camelCase; lower case.
-function tokens(text: string): string[] {
-  return text.replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2').toLowerCase().match(/[\p{L}\p{M}]+|\p{N}+/gu) ?? [];
-}
-
-// Compact in-memory BM25 index: one posting list per word in flat typed arrays.
 export interface WordIndexState {
   size: number; ids: Map<string, number>; offsets: Uint32Array; rows: Uint32Array; counts: Uint8Array; lengths: Uint32Array; average: number;
 }
 
 export class WordIndex {
-  private readonly ids: Map<string, number> = new Map();
+  private readonly ids: Map<string, number>;
   private readonly offsets: Uint32Array;
   private readonly rows: Uint32Array;
   private readonly counts: Uint8Array;
@@ -105,21 +108,25 @@ export class WordIndex {
 
   constructor(private readonly size: number, text: (row: number) => string | undefined) {
     this.lengths = new Uint32Array(size);
+    const table = new WordTable(), frequency: number[] = [], last: number[] = [];
     let pairs = new Uint32Array(1 << 20), used = 0, total = 0, filled = 0;
-    const frequency: number[] = [];
     for (let row = 0; row < size; row++) {
       const value = text(row);
       if (!value) continue;
-      const seen = new Map<number, number>(), words = tokens(value);
-      for (const word of words) {
-        let id = this.ids.get(word);
-        if (id === undefined) { id = this.ids.size; this.ids.set(word, id); frequency.push(0); }
-        seen.set(id, (seen.get(id) ?? 0) + 1);
-      }
-      if ((used + seen.size) * 3 > pairs.length) { const grown = new Uint32Array(Math.max(pairs.length * 2, (used + seen.size) * 3)); grown.set(pairs); pairs = grown; }
-      for (const [id, count] of seen) { pairs[used * 3] = id; pairs[used * 3 + 1] = row; pairs[used * 3 + 2] = count; used++; frequency[id]++; }
-      this.lengths[row] = words.length; total += words.length; filled++;
+      const before = used;
+      let length = 0;
+      table.read(value, id => {
+        length++;
+        if (id === frequency.length) { frequency.push(0); last.push(-1); }
+        // The last pair of this word belongs to this text when it was added after the text began.
+        if (last[id] >= before) { pairs[last[id] * 3 + 2]++; return; }
+        if ((used + 1) * 3 > pairs.length) { const grown = new Uint32Array(pairs.length * 2); grown.set(pairs); pairs = grown; }
+        pairs[used * 3] = id; pairs[used * 3 + 1] = row; pairs[used * 3 + 2] = 1;
+        last[id] = used++; frequency[id]++;
+      });
+      this.lengths[row] = length; total += length; filled++;
     }
+    this.ids = table.words();
     this.average = total / Math.max(1, filled);
     this.offsets = new Uint32Array(this.ids.size + 1);
     for (let id = 0; id < frequency.length; id++) this.offsets[id + 1] = this.offsets[id] + frequency[id];
@@ -171,7 +178,6 @@ export class WordIndex {
   }
 }
 
-// Score of the best run of `size` lines: finds one matching function inside a long file.
 export function bestPassage(text: string, words: string[][], weights: number[], size = 30): number {
   const forms = words.map(spellings => spellings.map(tokens).filter(parts => parts.length));
   const hits: Array<[line: number, word: number]> = [];

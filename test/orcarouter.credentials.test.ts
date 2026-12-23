@@ -74,7 +74,7 @@ describe('credential storage', () => {
     expectPrivateFile(credentialFile(env));
 
     const raw = readFileSync(credentialFile(env), 'utf8');
-    expect(raw).toContain('sk-orca-'); // it is the store, not a log
+    expect(raw).toContain('sk-orca-');
   }, 20_000);
 
   it('atomically replaces a private credential at a path containing spaces and quotes', () => {
@@ -133,7 +133,6 @@ describe('credential storage', () => {
 
   it('survives a corrupted credential file without throwing', async () => {
     savePkceCredential(ISSUED, 'api', undefined, env);
-    // Overwrite with garbage the way a partial write would.
     const { writeFileSync } = await import('node:fs');
     writeFileSync(credentialFile(env), '{not json', 'utf8');
     expect(loadStoredCredential(env)).toBeNull();
@@ -150,7 +149,6 @@ describe('two adapters, one credential result', () => {
 
     expect(pasted).not.toBeNull();
     expect(issued).not.toBeNull();
-    // Same keys, same shape — a downstream consumer cannot tell them apart.
     expect(Object.keys(pasted!).sort()).toEqual(Object.keys(issued!).sort());
     expect(pasted!.source).toBe('api-key');
     expect(issued!.source).toBe('pkce');
@@ -185,12 +183,10 @@ describe('redaction', () => {
     const masked = redactKey(ISSUED);
     expect(masked).not.toBe(ISSUED);
     expect(masked).not.toContain(ISSUED);
-    // No prefix, suffix, or any substring of the key leaks into the label.
     expect(masked).not.toMatch(/sk-orca/);
     for (const fragment of [ISSUED.slice(0, 8), ISSUED.slice(-4), ISSUED.slice(9, 16)]) {
       expect(masked).not.toContain(fragment);
     }
-    // The label is still a stable identifier for this credential generation.
     expect(masked).toBe(redactKey(ISSUED));
     expect(masked).toContain(credentialGeneration(ISSUED));
     expect(redactKey('short')).toBe(`orca-key#${credentialGeneration('short')}`);
@@ -231,12 +227,10 @@ describe('durable key grant lifecycle', () => {
     savePkceCredential(ISSUED, 'api', 'user-42', env);
     const stale = await resolveCredential(env);
 
-    // The user reauthorizes; a new key replaces the old one.
     savePkceCredential(PASTED, 'api', 'user-42', env);
     const fresh = await resolveCredential(env);
     expect(fresh?.generation).not.toBe(stale?.generation);
 
-    // A late 401 from the old request must not poison the new credential.
     const marked = applyUpstream401(stale!, fresh, env);
     expect(marked).toBeNull();
     expect(isCredentialStale(fresh!.generation, env)).toBe(false);
@@ -255,7 +249,6 @@ describe('durable key grant lifecycle', () => {
     savePkceCredential(ISSUED, 'api', 'user-42', env);
     const current = await resolveCredential(env);
     applyUpstream401(current!, current, env);
-    // Still on disk: a transient or misclassified failure must not delete it.
     expect(loadStoredCredential(env)?.key).toBe(ISSUED);
   });
 });

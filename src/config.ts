@@ -20,6 +20,7 @@ export interface Config {
   chromePath?: string;
   profileRoot: string;
   locale: string;
+  aiAnswer: boolean;
   timezone: string;
   headless: boolean;
   idleCloseMs: number;
@@ -96,7 +97,6 @@ function parseTz(v: string | undefined): string {
       return 'UTC';
     }
   }
-  // Validate IANA tz at startup; fall back instead of throwing at launch time.
   try {
     new Intl.DateTimeFormat('en-US', { timeZone: v });
     return v;
@@ -165,6 +165,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     chromePath: parseChromePath(env.CHROME_PATH),
     profileRoot: resolve(profileRoot),
     locale: env.SURF_LOCALE || 'en-US',
+    aiAnswer: parseBool(env.SURF_AI_ANSWER, true),
     timezone: parseTz(env.SURF_TZ),
     headless: parseBool(env.SURF_HEADLESS, true),
     idleCloseMs: parseInt0(env.SURF_IDLE_CLOSE_MS, 30_000, 0, 24 * 60 * 60_000),

@@ -14,7 +14,6 @@ import {
 const endpoints = resolveEndpoints({});
 const AT = '2026-09-11T00:00:00.000Z';
 
-/** A payload shaped like GET /v1/models, covering every capability. */
 const LIVE_PAYLOAD = {
   data: [
     {
@@ -36,9 +35,7 @@ const LIVE_PAYLOAD = {
       supported_endpoint_types: ['openai'],
       architecture: { input_modalities: ['text'] },
     },
-    // Declares no endpoint type at all: cannot be proven to speak chat.
     { id: 'mystery/undeclared-model' },
-    // Image generation only: must never appear in a chat selector.
     {
       id: 'openai/gpt-image-1',
       supported_endpoint_types: ['image-generation'],
@@ -73,7 +70,6 @@ describe('catalog parsing', () => {
   it('preserves the vendor/model namespace and bounds the accepted shape', () => {
     const models = liveModels();
     expect(models.map((m) => m.id)).toContain('openai/gpt-5.5');
-    // Sorted, bounded, ids kept verbatim.
     expect(models.map((m) => m.id)).toEqual([...models.map((m) => m.id)].sort());
     expect(models.length).toBeLessThanOrEqual(MODELS_MAX_ITEMS);
   });
@@ -100,7 +96,6 @@ describe('capability filtering', () => {
     expect(ids).toContain('openai/gpt-5.5');
     expect(ids).toContain('anthropic/claude-opus-4.8');
     expect(ids).toContain('deepseek/deepseek-v4-pro');
-    // Non-chat routes and undeclared capability never leak into chat.
     expect(ids).not.toContain('openai/gpt-image-1');
     expect(ids).not.toContain('google/veo-3');
     expect(ids).not.toContain('jina/jina-reranker-v3');
@@ -112,11 +107,8 @@ describe('capability filtering', () => {
     const ids = filterByCapability(liveModels(), 'chat', { inputModality: 'image' }).map((m) => m.id);
     expect(ids).toContain('openai/gpt-5.5');
     expect(ids).toContain('qwen/qwen3-vl-235b');
-    // Declares text only: not eligible to receive an image attachment.
     expect(ids).not.toContain('deepseek/deepseek-v4-pro');
-    // Undeclared capability is excluded rather than assumed.
     expect(ids).not.toContain('mystery/undeclared-model');
-    // Non-chat image generators are not multimodal understanding models.
     expect(ids).not.toContain('openai/gpt-image-1');
   });
 
@@ -168,7 +160,6 @@ describe('live discovery', () => {
     expect(catalog.source).toBe('live');
     expect(catalog.degraded).toBe(false);
     expect(catalog.status).toBe('ok');
-    // Live success is authoritative: no seed model is mixed in.
     const seedIds = new Set(VERIFIED_SEED.map((m) => m.id));
     const liveOnly = catalog.models.filter((m) => seedIds.has(m.id)).map((m) => m.id);
     expect(liveOnly.length).toBe(catalog.models.filter((m) => seedIds.has(m.id)).length);
@@ -187,7 +178,6 @@ describe('live discovery', () => {
     expect(gpt?.metadata.reasoningEfforts).toEqual(['low', 'medium', 'high', 'xhigh']);
     expect(gpt?.metadata.inputModalities).toEqual(['text', 'image']);
     expect(gpt?.metadata.contextLength).toBe(400_000);
-    // The seed names are preserved verbatim.
     expect(catalog.models.map((m) => m.id)).toEqual(VERIFIED_SEED.map((m) => m.id));
   });
 
@@ -314,10 +304,8 @@ describe('live discovery', () => {
       fetchImpl: vi.fn(async () => new Response(JSON.stringify(LIVE_PAYLOAD), { status: 200 })) as unknown as typeof fetch,
       now: AT,
     });
-    // orcarouter/auto is not in the live payload, so the first proven chat model wins.
     expect(defaultChatModel(live)).toBe('anthropic/claude-opus-4.8');
 
-    // With the gateway's auto-routing entry present, it is preferred.
     const withAuto = parseCatalog({
       data: [
         { id: 'vendor/z', supported_endpoint_types: ['openai'], architecture: { input_modalities: ['text'] } },

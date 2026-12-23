@@ -1,19 +1,9 @@
-// OrcaRouter model catalog.
-//
-// The single source of truth for the model selector is `GET {apiBase}/v1/models`
-// under the configured origin, fetched with the user's own key so the list is
-// what that workspace can actually call. A small verified seed keeps a fresh
-// installation usable during an outage; when live discovery succeeds its result
-// is authoritative and the seed is not mixed into it.
-
 import type { OrcaEndpoints } from './endpoints.js';
 import { redactSecrets } from './credentials.js';
 
 export type OrcaCapability = 'chat' | 'embedding' | 'image' | 'video' | 'rerank';
 
-/** Endpoint types that mean "this model answers a text chat completion". */
 const CHAT_ENDPOINT_TYPES = ['openai', 'anthropic', 'gemini', 'openai-response'] as const;
-/** Endpoint types that serve a dedicated non-chat modality. */
 const DEDICATED_ENDPOINT_TYPES = ['image-generation', 'openai-video', 'jina-rerank', 'embeddings'] as const;
 
 export const MODELS_TIMEOUT_MS = 10_000;
@@ -39,7 +29,6 @@ export interface OrcaModel {
 export interface OrcaCatalog {
   models: OrcaModel[];
   source: 'live' | 'seed';
-  /** True when live discovery failed and a fallback catalog is being served. */
   degraded: boolean;
   reason?: string;
   fetchedAt: string;
@@ -134,10 +123,6 @@ function parseMetadata(record: Record<string, unknown>): OrcaModelMetadata {
   };
 }
 
-/**
- * Parse a `/v1/models` payload defensively: bounded item count, bounded id
- * length, unknown shapes dropped rather than trusted.
- */
 export function parseCatalog(payload: unknown, fetchedAt: string): OrcaModel[] {
   const data = (payload as { data?: unknown } | null)?.data;
   if (!Array.isArray(data)) return [];
@@ -169,10 +154,6 @@ function isTextChatModel(model: OrcaModel): boolean {
   return !onlyDedicated;
 }
 
-/**
- * Filter the catalog for one entry point. Every capability is derived from
- * declared catalog metadata; nothing is inferred from the model name.
- */
 export function filterByCapability(
   models: readonly OrcaModel[],
   capability: OrcaCapability,
@@ -183,9 +164,6 @@ export function filterByCapability(
       const chat = models.filter(isTextChatModel);
       const modality = options.inputModality;
       if (!modality || modality === 'text') return chat;
-      // Multimodal understanding: chat first, then the declared input modality
-      // must actually include what this entry point uploads. Undeclared fails
-      // closed and is never mixed into a multimodal selector.
       const wanted = modality.toLowerCase();
       return chat.filter((model) => model.metadata.inputModalities.includes(wanted));
     }
@@ -205,18 +183,12 @@ export function filterByCapability(
 export interface DiscoveryOptions {
   endpoints: OrcaEndpoints;
   apiKey?: string;
-  /**
-   * Catalog slice to request. Chat, embedding and image have documented
-   * `?capability=` values; video and rerank are matched strictly against
-   * endpoint type instead, so they request the unfiltered catalog.
-   */
   capability?: OrcaCapability;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
   now?: string;
 }
 
-/** Capabilities the endpoint accepts as a `?capability=` value. */
 const QUERYABLE_CAPABILITIES: readonly OrcaCapability[] = ['chat', 'embedding', 'image'];
 
 export function catalogUrl(endpoints: OrcaEndpoints, capability: OrcaCapability = 'chat'): string {
@@ -226,7 +198,6 @@ export function catalogUrl(endpoints: OrcaEndpoints, capability: OrcaCapability 
 }
 
 export interface DiscoveryResult extends OrcaCatalog {
-  /** Set when the live catalog could not be used, for the UI's degraded hint. */
   status: 'ok' | 'unauthorized' | 'network_error' | 'malformed';
 }
 
@@ -241,10 +212,6 @@ function seedCatalog(reason: string, status: DiscoveryResult['status'], now: str
   };
 }
 
-/**
- * Live discovery. The request is bounded in time and bytes, and a failure
- * degrades to the verified seed instead of leaving the provider with no models.
- */
 export async function discoverModels(options: DiscoveryOptions): Promise<DiscoveryResult> {
   const now = options.now ?? new Date().toISOString();
   const apiKey = options.apiKey?.trim();
@@ -316,12 +283,6 @@ export function formatCatalogError(error: unknown, apiKey?: string): string {
   return redactSecrets(message, [apiKey]);
 }
 
-/**
- * Default model for a text entry point when nothing is configured. The
- * gateway's own auto-routing entry is preferred when the catalog offers it,
- * otherwise the first model the catalog proves is a text chat model. The seed
- * only answers when discovery has degraded.
- */
 export function defaultChatModel(catalog: OrcaCatalog): string {
   const chat = filterByCapability(catalog.models, 'chat');
   const auto = chat.find((model) => model.id === 'orcarouter/auto');

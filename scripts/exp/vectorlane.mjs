@@ -1,0 +1,7 @@
+import { readFileSync } from 'node:fs'; import { ResearchService } from '../../build/research/service.js'; import { DEFAULT_RESEARCH_VECTOR_MODEL, embeddingIndexKey } from '../../build/research/dense.js';
+const [root, ...qids] = process.argv.slice(2); if (/google-surf-mcp[\\/]research/i.test(root)) throw new Error('no');
+const s = new ResearchService({ enabled: true, root, openTimeoutMs: 300000, vectorModel: DEFAULT_RESEARCH_VECTOR_MODEL }); s.recoveredDirtyProjects = true; const store = s.maintenanceStore(); await store.open(); const model = embeddingIndexKey(s.embeddings);
+for (const c of readFileSync('./test-data/q2-record.jsonl', 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)).filter(c => qids.includes(c.qid))) { const q = await s.embeddings.embedQuery(c.query), t = Date.now();
+  const refs = []; const old = store.hydrateRetrieval.bind(store); store.hydrateRetrieval = async (r, l) => { refs.push(...r); return old(r, l); }; const rows = await store.searchProjectVector(c.project_id, model, q, 20); store.hydrateRetrieval = old;
+  const doc = c.gold.find(g => g.startsWith('catalog-')); console.log(c.qid, 'before hydrate', refs.findIndex(r => r.source_id === doc) + 1, 'of', refs.length, 'after', rows.findIndex(r => c.gold.includes(r.document_id) || c.gold.includes(r.record_id)) + 1, 'of', rows.length, Date.now() - t, 'ms');
+  if (qids.length < 3) for (const r of rows.slice(0, 5)) console.log('   ', r.document_id, r.record_id, r.title?.slice(0, 60), r.score); } process.exit(0);

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { BrowserContext } from 'playwright';
 import type { CallToolResult } from './response.js';
 import type { SearchResult } from './types.js';
@@ -12,20 +13,23 @@ import {
   scholarSearch, ScholarRateLimitError, type ScholarResult,
 } from './scholar.js';
 import {
-  SearchApiClient, SearchApiConfigError, SearchApiError, type SearchApiHandle,
+  SearchApiClient, SearchApiConfigError, SearchApiError, type SearchApiHandle, type GooglePage,
 } from './searchApi.js';
+import type { AiAnswer } from './aiAnswer.js';
+import { mainPoints } from './mainPoints.js';
+import { withoutLayoutSpace, withoutLinkTargets } from './readingText.js';
+import { isGoogleLink, resolveGoogleResultUrl } from './googleLinks.js';
 import { formatToolResponse, toErrorInfo } from './response.js';
 import { enforceSearchSiteScope } from './searchScope.js';
 import { runtimeIdentity } from './runtimeIdentity.js';
 import type { ResearchRequirement } from './researchRequirements.js';
-import { cleanCapturedText, evidenceBodiesFor, selectEvidence, type EvidenceMode, type EvidenceRange, type EvidenceSpan } from './evidence.js';
-import { documentSourceRefs, readDocumentSourceMap } from './documentSourceMap.js';
+import { cleanCapturedText, evidenceBodiesFor, selectEvidence, type EvidenceMode, type EvidenceRange, type EvidenceSpan, type EvidenceSelection } from './evidence.js';
+import { documentSourceRefs, readDocumentSourceMap, type DocumentSourceRefs } from './documentSourceMap.js';
 import { selectDocumentEvidence } from './documentEvidence.js';
 import { boundDocumentCatalog } from './documentCatalogBudget.js';
 import type { DocumentCatalog } from './documentCatalog.js';
 import {
-  MAX_PARALLEL_RESPONSE_RESULTS, MAX_REMAINING_URLS, SEARCH_RESPONSE_TEXT_BUDGET,
-} from './responseLimits.js';
+  MAX_PARALLEL_RESPONSE_RESULTS, MAX_REMAINING_URLS, SEARCH_RESPONSE_TEXT_BUDGET, PAGE_SUMMARY_CHARS, readPageChars } from './responseLimits.js';
 import {
   createCascadeState, executeWithCascade, type CascadeState, type StealthMode,
 } from './cascade.js';
@@ -130,7 +134,7 @@ export function readCachedExtraction(input: ExtractInputOptions, deps: Deps): Ca
 }
 
 function retainExtraction(url: string, result: ExtractResult, mode: string, deps: Deps): Record<string, unknown> {
-  const captured_at = new Date().toISOString();
+  const captured_at = result.captured_at ?? new Date().toISOString();
   const body_handle = !['blocked', 'consent_required'].includes(String(result.extraction_quality))
     ? evidenceBodiesFor(deps.config).put(extractionUrlKey(url), { ...result, captured_at }, mode)
     : undefined;
@@ -284,12 +288,11 @@ async function runSearchTool(
   const configError = providerConfigError(mode, deps);
   if (configError) return configError;
 
-  const cacheKey = providerCacheKey(deps, query, limit, mode);
-  const cached = await deps.cache.get<{ results: SearchResult[]; meta: any }>('search', cacheKey);
+  const cached = await cachedSearch(query, limit, deps.config.aiAnswer, deps);
   if (cached) {
     deps.tel.record('cache.hit', { tool: 'search', namespace: 'search' }).catch(() => {});
     return formatToolResponse(
-      { query, results: cached.results, elapsed_ms: Date.now() - t0 },
+      { query, ...(cached.ai_answer && deps.config.aiAnswer ? { ai_answer: cached.ai_answer } : {}), results: cached.results.slice(0, limit), elapsed_ms: Date.now() - t0 },
       undefined,
       { ...cached.meta, provider: cached.meta.provider ?? 'browser', cache: 'hit' },
     );
@@ -301,7 +304,6 @@ async function runSearchTool(
       return await runSearchApiGoogle(
         query,
         limit,
-        cacheKey,
         deps,
         t0,
         options.browserUnavailable ? 'PROFILE_MISSING' : undefined,
@@ -315,17 +317,19 @@ async function runSearchTool(
   try {
     await deps.limiter.acquire();
     const outcome = deps.nativeBrowser
-      ? await deps.nativeBrowser.search(query, limit, {
+      ? await deps.nativeBrowser.search(query, pageSize(limit), {
         locale: deps.config.locale,
         healing: deps.healing,
+        aiAnswer: deps.config.aiAnswer,
       })
       : await executeSeqWithCascade(deps, async (ctx) => {
         const page = (await ctx.pages())[0] ?? (await ctx.newPage());
         const humanlike = makeHumanlike(deps);
-        const result = await legacySearch(page, query, limit, {
+        const result = await legacySearch(page, query, pageSize(limit), {
           locale: deps.config.locale,
           healing: deps.healing,
           humanlike,
+          aiAnswer: deps.config.aiAnswer,
         });
         await humanlike?.simulateBrowsing(page, []).catch(() => {});
         return result;
@@ -341,7 +345,7 @@ async function runSearchTool(
     }
 
     if (mode === 'fallback' && outcome.degraded_reasons?.length) {
-      return await runSearchApiGoogle(query, limit, cacheKey, deps, t0, 'PARSER_STALE');
+      return await runSearchApiGoogle(query, limit, deps, t0, 'PARSER_STALE');
     }
 
     const meta = {
@@ -353,7 +357,7 @@ async function runSearchTool(
       dropped_reasons: outcome.dropped_reasons,
       ...(outcome.degraded_reasons?.length ? { degraded_reasons: outcome.degraded_reasons } : {}),
     };
-    await deps.cache.set('search', cacheKey, { results: outcome.results, meta }, deps.config.cacheTtlSearchMs);
+    await rememberSearch(query, limit, { results: outcome.results, ai_answer: outcome.ai_answer, ai_checked: deps.config.aiAnswer, meta }, deps);
 
     deps.tel.record('search.outcome', {
       tool: 'search',
@@ -364,7 +368,7 @@ async function runSearchTool(
     }).catch(() => {});
 
     return formatToolResponse(
-      { query, results: outcome.results, elapsed_ms: Date.now() - t0 },
+      { query, ...(outcome.ai_answer ? { ai_answer: outcome.ai_answer } : {}), results: outcome.results.slice(0, limit), elapsed_ms: Date.now() - t0 },
       undefined,
       { ...meta, cache: 'miss' },
     );
@@ -373,7 +377,7 @@ async function runSearchTool(
     if (mode === 'fallback') {
       try {
         const reason = toErrorInfo(e, { cloudMode: deps.config.cloudMode }).code;
-        return await runSearchApiGoogle(query, limit, cacheKey, deps, t0, reason);
+        return await runSearchApiGoogle(query, limit, deps, t0, reason);
       } catch (apiError) {
         recordToolError(deps, 'search', apiError);
         return searchApiErrorResponse(apiError) ?? handleError(apiError, deps);
@@ -386,14 +390,13 @@ async function runSearchTool(
 async function runSearchApiGoogle(
   query: string,
   limit: number,
-  cacheKey: string,
   deps: Deps,
   t0: number,
   fallbackReason?: string,
 ): Promise<CallToolResult> {
-  const results = await searchApi(deps).searchGoogle(query, limit, deps.config.locale);
+  const { results, ai_answer } = await googlePage(query, limit, deps);
   const meta = providerMeta('searchapi-google-v1', fallbackReason);
-  await deps.cache.set('search', cacheKey, { results, meta }, deps.config.cacheTtlSearchMs);
+  await rememberSearch(query, limit, { results, ai_answer, ai_checked: true, meta }, deps);
   deps.tel.record('search.outcome', {
     tool: 'search',
     provider: 'searchapi',
@@ -402,10 +405,29 @@ async function runSearchApiGoogle(
     elapsedMs: Date.now() - t0,
   }).catch(() => {});
   return formatToolResponse(
-    { query, results, elapsed_ms: Date.now() - t0 },
+    { query, ...(ai_answer ? { ai_answer } : {}), results: results.slice(0, limit), elapsed_ms: Date.now() - t0 },
     undefined,
     { ...meta, cache: 'miss' },
   );
+}
+
+// Google sends ten results in any case. All of them are kept, so a later request for more, or for fewer, needs no new search.
+const pageSize = (limit: number): number => limit <= 10 ? 10 : 20;
+
+interface RememberedSearch { results: SearchResult[]; ai_answer?: AiAnswer; ai_checked?: boolean; meta: Record<string, any> }
+
+async function cachedSearch(query: string, limit: number, aiAnswer: boolean, deps: Deps): Promise<RememberedSearch | undefined> {
+  const found = await deps.cache.get<RememberedSearch>('search', providerCacheKey(deps, query, pageSize(limit), deps.config.searchProvider));
+  return found && (!aiAnswer || found.ai_checked) ? found : undefined;
+}
+
+async function rememberSearch(query: string, limit: number, found: RememberedSearch, deps: Deps): Promise<void> {
+  await deps.cache.set('search', providerCacheKey(deps, query, pageSize(limit), deps.config.searchProvider), found, deps.config.cacheTtlSearchMs);
+}
+
+async function googlePage(query: string, limit: number, deps: Deps): Promise<GooglePage> {
+  const { results, ai_answer } = await searchApi(deps).searchGoogle(query, pageSize(limit), deps.config.locale);
+  return { results, ...(ai_answer && deps.config.aiAnswer ? { ai_answer } : {}) };
 }
 
 function searchApi(deps: Deps): SearchApiHandle {
@@ -625,8 +647,10 @@ async function runSearchApiScholar(
   );
 }
 
+interface ParallelSearchInput { queries: string[]; limit?: number; ai_answer_for?: number[] }
+
 export async function searchParallelTool(
-  input: { queries: string[]; limit?: number },
+  input: ParallelSearchInput,
   deps: Deps,
   options: SearchRunOptions = {},
 ): Promise<CallToolResult> {
@@ -634,7 +658,7 @@ export async function searchParallelTool(
 }
 
 async function runSearchParallelTool(
-  input: { queries: string[]; limit?: number },
+  input: ParallelSearchInput,
   deps: Deps,
   options: SearchRunOptions = {},
 ): Promise<CallToolResult> {
@@ -657,6 +681,37 @@ async function runSearchParallelTool(
   const configError = providerConfigError(mode, deps);
   if (configError) return configError;
 
+  const answered = new Set(deps.config.aiAnswer ? input.ai_answer_for ?? [0] : []);
+  const known = await Promise.all(queries.map((query, index) => cachedSearch(query, limit, answered.has(index), deps)));
+  const open = queries.flatMap((_, index) => known[index] ? [] : [index]);
+  const searched = open.length ? await searchQueries(open.map(index => queries[index]), limit,
+    open.flatMap((index, place) => answered.has(index) ? [place] : []), deps, options, t0) : undefined;
+  if (searched?.isError && open.length === queries.length) return searched;
+  const failure = searched?.isError ? asObject(asObject(searched.structuredContent).error).message : undefined;
+  const fresh = searched?.isError || !Array.isArray(searched?.structuredContent?.results) ? [] : searched.structuredContent.results as PoolSearchResult[];
+  await Promise.all(fresh.map((row, place) => row.error || !row.results.length ? undefined : rememberSearch(row.query, limit, {
+    results: row.results, ai_answer: row.ai_answer, ai_checked: answered.has(open[place]) || row.provider === 'searchapi',
+    meta: { provider: row.provider, dropped: row.dropped, dropped_reasons: row.dropped_reasons, ...(row.degraded_reasons ? { degraded_reasons: row.degraded_reasons } : {}) },
+  }, deps)));
+  return formatToolResponse({ results: queries.map((query, index) => {
+    const row = known[index], place = open.indexOf(index);
+    if (!row) return fresh[place] ? { ...fresh[place], results: fresh[place].results.slice(0, limit), ai_answer: answered.has(index) ? fresh[place].ai_answer : undefined }
+      : { query, results: [], error: String(failure ?? 'search failed') };
+    return { query, results: row.results.slice(0, limit), provider: row.meta.provider ?? 'browser', dropped: row.meta.dropped, dropped_reasons: row.meta.dropped_reasons,
+      ...(row.meta.degraded_reasons ? { degraded_reasons: row.meta.degraded_reasons } : {}), ...(row.ai_answer && answered.has(index) ? { ai_answer: row.ai_answer } : {}) };
+  }), elapsed_ms: Date.now() - t0 }, undefined, { ...asObject(searched?.isError ? undefined : searched?.structuredContent?.meta),
+    ...(searched ? {} : { provider: 'browser' }), cache: searched ? 'miss' : 'hit' });
+}
+
+async function searchQueries(
+  queries: string[],
+  limit: number,
+  aiAnswerFor: number[],
+  deps: Deps,
+  options: SearchRunOptions,
+  t0: number,
+): Promise<CallToolResult> {
+  const mode = deps.config.searchProvider;
   if (mode === 'searchapi' || options.browserUnavailable || (mode === 'fallback' && deps.config.cloudMode)) {
     try {
       const fallbackReason = options.browserUnavailable
@@ -681,12 +736,13 @@ async function runSearchParallelTool(
   try {
     for (let i = 0; i < queries.length; i++) await deps.limiter.acquire();
     const results = deps.nativeBrowser
-      ? await runNativeParallel(queries, limit, deps)
+      ? await runNativeParallel(queries, limit, aiAnswerFor, deps)
       : await executePoolWithCascade(deps, async (pool) => {
-        return await pool.runMany(queries, limit, {
+        return await pool.runMany(queries, pageSize(limit), {
           locale: deps.config.locale,
           healing: deps.healing,
           humanlike: makeHumanlike(deps),
+          aiAnswerFor,
         });
       }, queries[0]);
 
@@ -736,11 +792,13 @@ async function runSearchParallelTool(
 async function runNativeParallel(
   queries: string[],
   limit: number,
+  aiAnswerFor: number[],
   deps: Deps,
 ): Promise<PoolSearchResult[]> {
-  const rows = await deps.nativeBrowser!.searchMany(queries, limit, {
+  const rows = await deps.nativeBrowser!.searchMany(queries, pageSize(limit), {
     locale: deps.config.locale,
     healing: deps.healing,
+    aiAnswerFor,
   });
   return rows.map(({ query, outcome, error }) => outcome ? {
     query,
@@ -748,6 +806,7 @@ async function runNativeParallel(
     dropped: outcome.dropped,
     dropped_reasons: outcome.dropped_reasons,
     degraded_reasons: outcome.degraded_reasons,
+    ai_answer: outcome.ai_answer,
   } : { query, results: [], error });
 }
 
@@ -760,7 +819,7 @@ async function runSearchApiParallel(
   return await Promise.all(queries.map(async (query) => {
     try {
       return {
-        query, results: await searchApi(deps).searchGoogle(query, limit, deps.config.locale),
+        query, ...await googlePage(query, limit, deps),
         provider: 'searchapi' as const,
         ...(fallbackReason ? { fallback_reason: fallbackReason } : {}),
       };
@@ -809,7 +868,16 @@ export async function extractTool(
   deps: Deps,
 ): Promise<CallToolResult> {
   const t0 = Date.now();
-  const url = input.url.trim();
+  let url = input.url.trim();
+  if (isGoogleLink(url)) {
+    const page = await resolveGoogleResultUrl(url);
+    if (!page) return formatToolResponse(null, {
+      code: 'ADDRESS_HIDDEN', message: 'Google asks a person to confirm this link before it shows the page', retryable: false,
+      user_action: 'Open the link in a browser, or search for the title to find another address of the page.',
+    });
+    input = { ...input, url: page };
+    url = page;
+  }
   const cached = readCachedExtraction(input, deps);
   if (cached) return cached;
   const mode: ExtractMode = input.mode ?? 'full';
@@ -915,7 +983,7 @@ function selectUniqueUrls(rows: ExtractableRow[], limit: number): {
   const urls: string[] = [];
   const seen = new Set<string>();
   for (const row of rows) {
-    if (typeof row.url !== 'string') continue;
+    if (typeof row.url !== 'string' || isGoogleLink(row.url)) continue;
     const key = extractionUrlKey(row.url);
     if (seen.has(key)) continue;
     seen.add(key);
@@ -1076,7 +1144,29 @@ export async function applyParallelSearchExtraction(
   return withExtraction(result, results, extracted.summary, elapsed);
 }
 
-function shapeRowContent(row: Record<string, unknown>, maxChars: number, query = '', excluded: EvidenceSpan[] = [], mode: EvidenceMode = 'balanced'): {
+// The form of a captured text that is chosen from and returned. Offsets and the hash stay those of the captured text.
+function readingForm(row: Record<string, unknown>, captured: string, keepLinks = false): { text: string; choose: (pick: (text: string) => EvidenceSelection) => EvidenceSelection; toReading: (span: EvidenceSpan) => EvidenceSpan } {
+  const paged = readDocumentSourceMap(row.source_map, captured), reading = keepLinks || paged || row.is_pdf || row.content_format === 'text' ? undefined : withoutLinkTargets(captured);
+  if (!reading || reading.text === captured) return { text: captured, choose: pick => pick(captured), toReading: span => span };
+  return {
+    text: reading.text,
+    choose: pick => {
+      const found = pick(reading.text);
+      return { ...found, spans: found.spans.map(span => reading.toStored(span)), captured_hash: createHash('sha256').update(captured).digest('hex'), captured_length: captured.length };
+    },
+    toReading: span => ({ start: reading.toReading(span.start), end: reading.toReading(span.end) }),
+  };
+}
+
+function plainLayout(row: Record<string, unknown>, text: string, refs: DocumentSourceRefs | undefined): { text: string; refs?: DocumentSourceRefs } {
+  if (!row.is_pdf && !refs) return { text: text.replace(/\n{3,}/g, '\n\n').trim() };
+  const layout = withoutLayoutSpace(text);
+  return { text: layout.text, ...(refs ? { refs: { ...refs, ...(refs.excerpt_pages ? {
+    excerpt_pages: refs.excerpt_pages.map(([start, end, page]): [number, number, number] => [layout.toReading(start), layout.toReading(end), page]).filter(([start, end]) => end > start),
+  } : {}) } } : {}) };
+}
+
+function shapeRowContent(row: Record<string, unknown>, maxChars: number, query = '', excluded: EvidenceSpan[] = [], mode: EvidenceMode = 'balanced', points = false, keepLinks = false): {
   row: Record<string, unknown>;
   truncated: boolean;
 } {
@@ -1090,19 +1180,21 @@ function shapeRowContent(row: Record<string, unknown>, maxChars: number, query =
     return { row: { ...metadata, ...catalogFields,
       ...(truncated ? { truncated: true } : {}) }, truncated };
   }
-  const raw = cleanCapturedText(row.content);
+  const captured = cleanCapturedText(row.content), form = readingForm(row, captured, keepLinks), raw = form.text;
+  const skipped = excluded.map(form.toReading).filter(span => span.end > span.start);
   const bodyBudget = Math.max(0, maxChars - (bounded ? JSON.stringify(bounded).length : 0));
-  const referenceBudget = readDocumentSourceMap(row.source_map, raw) ? Math.min(300, Math.floor(bodyBudget / 5)) : 0;
+  const referenceBudget = readDocumentSourceMap(row.source_map, captured) ? Math.min(300, Math.floor(bodyBudget / 5)) : 0;
   const textBudget = bodyBudget - referenceBudget;
-  const selected = query || excluded.length || mode === 'compact'
-    ? selectDocumentEvidence(raw, query, textBudget, excluded, mode, row.source_map)
-    : { ...selectEvidence(raw, '', 0), text: raw.slice(0, textBudget),
-      spans: raw ? [{ start: 0, end: Math.min(raw.length, textBudget) }] : [],
-      truncated: raw.length > textBudget };
+  const selected = form.choose(text => query || skipped.length || mode === 'compact'
+    ? selectDocumentEvidence(text, query, textBudget, skipped, mode, row.source_map)
+    : points ? mainPoints(text, textBudget)
+    : { ...selectEvidence(text, '', 0), text: text.slice(0, textBudget),
+      spans: text ? [{ start: 0, end: Math.min(text.length, textBudget) }] : [],
+      truncated: text.length > textBudget });
   const { excerpt: _excerpt, evidence_ranges: _ranges, source_map: map, source_refs: _refs, ...metadata } = source;
-  const refs = referenceBudget ? documentSourceRefs(map, raw, selected.spans, referenceBudget) : undefined;
+  const shown = plainLayout(row, selected.text, referenceBudget ? documentSourceRefs(map, raw, selected.spans, referenceBudget) : undefined), refs = shown.refs;
   return {
-    row: { ...metadata, ...catalogFields, content: selected.text, length: selected.text.length,
+    row: { ...metadata, ...catalogFields, content: shown.text, length: shown.text.length,
       captured_hash: selected.captured_hash, captured_length: selected.captured_length,
       evidence_spans: selected.spans,
       ...(refs ? { source_refs: refs } : {}),
@@ -1120,22 +1212,24 @@ function shapeSearchResultRow(
   query: string,
   responseContent: 'summary' | 'full',
   evidenceMode: EvidenceMode,
+  rank: number,
 ): { row: Record<string, unknown>; truncated: boolean } {
   const { document_catalog: _catalog, ...row } = asObject(value);
   const description = typeof row.description === 'string' ? row.description : '';
   const content = typeof row.content === 'string' ? row.content : '';
   if (responseContent === 'summary') {
-    const raw = cleanCapturedText(content || description);
-    const referenceBudget = readDocumentSourceMap(row.source_map, raw)
+    const captured = cleanCapturedText(content || description), form = readingForm(row, captured), raw = form.text;
+    const referenceBudget = readDocumentSourceMap(row.source_map, captured)
       ? Math.min(300, Math.floor(rowTextBudget / 4)) : 0;
-    const selected = selectDocumentEvidence(raw, query, Math.min(contentMaxChars, rowTextBudget) - referenceBudget, [], evidenceMode, row.source_map);
+    const limit = Math.min(contentMaxChars, rowTextBudget, content ? readPageChars(rank) : Infinity);
+    const selected = form.choose(text => selectDocumentEvidence(text, query, limit - referenceBudget, [], evidenceMode, row.source_map));
     const { content: _content, excerpt: _excerpt, captured_at: _at, body_expires_at: _expires,
       evidence_spans: _spans, evidence_ranges: _ranges, source_map: map, source_refs: _refs, ...metadata } = row;
-    const refs = referenceBudget ? documentSourceRefs(map, raw, selected.spans, referenceBudget) : undefined;
+    const shown = plainLayout(row, selected.text, referenceBudget ? documentSourceRefs(map, raw, selected.spans, referenceBudget) : undefined), refs = shown.refs;
     if (metadata.length === selected.captured_length) delete metadata.length;
     if (metadata.source_length === selected.captured_length) delete metadata.source_length;
     return { row: { ...metadata, title: String(row.title ?? '').slice(0, 300), url: String(row.url ?? '').slice(0, 2048),
-      description: selected.text, captured_hash: selected.captured_hash,
+      description: shown.text, captured_hash: selected.captured_hash,
       captured_length: selected.captured_length, evidence_ranges: selected.spans.map(s => [s.start, s.end]),
       ...(refs ? { source_refs: refs } : {}),
       ...(selected.truncated || row.truncated ? { truncated: true } : {}),
@@ -1187,18 +1281,20 @@ function boundedParallelGroups(groups: Array<Record<string, unknown>>): {
 
 export function shapeExtractionResponse(
   result: CallToolResult,
-  input: Pick<SearchExtractionInput, 'max_chars' | 'response_content' | 'query' | 'research_goal' | 'evidence_mode'> & { exclude_spans?: EvidenceSpan[]; exclude_ranges?: EvidenceRange[] },
+  input: Pick<SearchExtractionInput, 'max_chars' | 'response_content' | 'query' | 'research_goal' | 'evidence_mode'> & { exclude_spans?: EvidenceSpan[]; exclude_ranges?: EvidenceRange[]; links?: boolean },
   defaultResponse: 'summary' | 'full',
 ): CallToolResult {
   if (result.isError || !result.structuredContent) return result;
   const responseContent = input.response_content ?? defaultResponse;
   const evidenceMode = input.evidence_mode ?? 'balanced';
   const fullMax = Math.min(Math.max(input.max_chars ?? 50_000, 200), 50_000);
-  const responseMax = responseContent === 'summary' ? SUMMARY_RESPONSE_CHARS : fullMax;
+  // For one page max_chars sets the length in both forms; `summary` picks the parts, `full` starts at the beginning.
+  const responseMax = responseContent === 'full' || !Array.isArray(result.structuredContent.results) && input.max_chars ? fullMax
+    : Array.isArray(result.structuredContent.results) ? SUMMARY_RESPONSE_CHARS : PAGE_SUMMARY_CHARS;
   let responseTruncated = false;
   const excluded = [...input.exclude_spans ?? [], ...(input.exclude_ranges ?? []).map(([start, end]) => ({ start, end }))];
   const shape = (row: unknown): Record<string, unknown> => {
-    const shaped = shapeRowContent(asObject(row), responseMax, input.query, excluded, evidenceMode);
+    const shaped = shapeRowContent(asObject(row), responseMax, input.query, excluded, evidenceMode, responseContent === 'summary', input.links);
     responseTruncated ||= shaped.truncated;
     return shaped.row;
   };
@@ -1218,8 +1314,8 @@ export function shapeExtractionResponse(
     const rowTextBudget = Math.max(200, Math.floor(SEARCH_RESPONSE_TEXT_BUDGET / Math.max(resultCount, 1)));
     const seen = new Map<string, string>();
     let duplicateChars = 0;
-    const shapeResult = (row: unknown, query: string): Record<string, unknown> => {
-      const shaped = shapeSearchResultRow(row, responseMax, rowTextBudget, query, responseContent, evidenceMode);
+    const shapeResult = (row: unknown, query: string, rank: number): Record<string, unknown> => {
+      const shaped = shapeSearchResultRow(row, responseMax, rowTextBudget, query, responseContent, evidenceMode, rank);
       responseTruncated ||= shaped.truncated;
       if (responseContent === 'summary') {
         const key = `${shaped.row.url}\0${shaped.row.captured_hash}\0${shaped.row.description}`;
@@ -1240,11 +1336,11 @@ export function shapeExtractionResponse(
           const value = asObject(group);
           return {
             ...value,
-            results: Array.isArray(value.results) ? value.results.map((row) => shapeResult(row,
-              [input.research_goal, value.query].filter(Boolean).join('\n'))) : [],
+            results: Array.isArray(value.results) ? value.results.map((row, rank) => shapeResult(row,
+              [input.research_goal, value.query].filter(Boolean).join('\n'), rank)) : [],
           };
         })
-        : data.results.map((row) => shapeResult(row, input.query ?? String(data.query ?? ''))),
+        : data.results.map((row, rank) => shapeResult(row, input.query ?? String(data.query ?? ''), rank)),
       meta: {
         ...asObject(data.meta),
         response_format: responseContent === 'summary' ? 'ranked_summaries' : 'ranked_passages',
@@ -1371,16 +1467,11 @@ export async function healthTool(deps: Deps): Promise<CallToolResult> {
   });
 }
 
-/**
- * OrcaRouter status for `health`. Reports which credential entry point is
- * active and where both origins resolve, without ever echoing the key.
- */
 async function orcaRouterHealth() {
   const endpoints = resolveEndpoints();
   const credential = await resolveCredential();
   return {
     configured: credential !== null,
-    // "api-key" (pasted sk-orca-…) or "pkce" (issued by the connect flow).
     source: credential?.source ?? null,
     scope: credential?.scope ?? null,
     key: credential ? redactKey(credential.key) : null,
@@ -1414,9 +1505,6 @@ function handleError(e: unknown, deps: Deps): CallToolResult {
   return formatToolResponse(null, toErrorInfo(e, { cloudMode: deps.config.cloudMode }));
 }
 
-// Records both the generic tool.error event and, when the error message
-// matches the parser-stale signature thrown by search.ts, an additional
-// parse.stale event for self-healing trigger detection.
 function recordToolError(deps: Deps, tool: string, e: unknown): void {
   const info = toErrorInfo(e, { cloudMode: deps.config.cloudMode });
   deps.tel.record('tool.error', {
@@ -1427,8 +1515,6 @@ function recordToolError(deps: Deps, tool: string, e: unknown): void {
 
   if (info.code === 'PARSER_STALE') {
     const message = e instanceof Error ? e.message : String(e);
-    // Best-effort h3 count extraction; structured signal will follow when
-    // search.ts gains structured error throwing.
     const h3Match = message.match(/(\d+)\s*h3/i);
     deps.tel.record('parse.stale', {
       tool,

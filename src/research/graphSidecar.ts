@@ -4,7 +4,6 @@ import { Worker } from 'node:worker_threads';
 import { MultiDirectedGraph, UndirectedGraph } from 'graphology';
 import { connectedComponents } from 'graphology-components';
 import { bidirectional } from 'graphology-shortest-path';
-import { exp } from './expFlags.js';
 import type { GraphAnalysis, GraphEdgeRecord, GraphNodeRecord, GraphProjection } from './contracts.js';
 
 type Louvain = typeof import('graphology-communities-louvain').default;
@@ -326,16 +325,7 @@ export function rankGraphProjection(
     }
   }
   top.sort((a, b) => b.score - a.score || a.node.node_id.localeCompare(b.node.node_id));
-  if (!exp.seedFirst()) return top;
-  // Keep the text-matched seeds in their search order; PageRank only fills the remaining slots.
-  const byId = new Map(projection.nodes.map(node => [node.node_id, node]));
-  const ceiling = (top[0]?.score ?? 0) + 1;
-  const first = seeds.map(id => byId.get(id))
-    .filter((node): node is GraphProjection['nodes'][number] => !!node && RETRIEVABLE_NODE_KINDS.has(node.kind) && (!eligible || eligible(node)))
-    .slice(0, cappedLimit)
-    .map((node, index) => ({ node, score: ceiling + cappedLimit - index }));
-  const taken = new Set(first.map(row => row.node.node_id));
-  return [...first, ...top.filter(row => !taken.has(row.node.node_id))].slice(0, cappedLimit);
+  return top;
 }
 
 export function stronglyConnectedCount(graph: MultiDirectedGraph): number {

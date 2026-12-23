@@ -1,0 +1,6 @@
+// Rewrites the function texts of the given projects on a test copy. usage: makecards.mjs <root> <project...>
+import { ResearchService } from '../../build/research/service.js'; const [root, ...projects] = process.argv.slice(2); if (/google-surf-mcp[\\/]research/i.test(root)) throw new Error('no');
+const s = new ResearchService({ enabled: true, root, openTimeoutMs: 300000 }); s.recoveredDirtyProjects = true; const store = s.maintenanceStore(), db = await store.open();
+for (const p of projects) { const t = Date.now(), snap = (await store.getProject(p)).active_code_snapshot_id; if (!snap) { console.log(p, 'no code'); continue; }
+  const [ids] = await db.query('SELECT VALUE id FROM code_card WHERE project_id = $p', { p }).collect(); for (let i = 0; i < ids.length; i += 2000) await db.query('DELETE $ids RETURN NONE', { ids: ids.slice(i, i + 2000) }).collect(); await store.searchIndexes.forget(p);
+  const t2 = Date.now(), n = await s.writeFunctionCards(p, snap, await store.listCodeSymbols(p)); const code = (await store.listCodeSourceEntries(p)).length, other = (await store.listCodeSourceEntries(p, false)).length; console.log(p, 'code files', code, 'other files', other, 'texts', n, 'built in', Math.round((Date.now() - t2) / 1000), 's, old rows removed', ids.length); } process.exit(0);

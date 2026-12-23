@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { withoutLinkTargets } from '../readingText.js';
 import type { CallToolResult } from '../response.js';
 import { formatToolResponse } from '../response.js';
 import { cleanCapturedText } from '../evidence.js';
@@ -34,18 +36,23 @@ type LocalInput = LocalSearchHit[] | LocalSearchFamilies;
 export function compactRankedResults(
   query: string,
   rows: RankedCandidate[],
+  charsForRank?: (rank: number) => number,
 ): RankedCandidate[] {
-  const summaryLimit = Math.min(
+  const sharedLimit = Math.min(
     RANKED_SUMMARY_MAX_CHARS,
     Math.max(RANKED_SUMMARY_MIN_CHARS, Math.floor(SEARCH_RESPONSE_TEXT_BUDGET / Math.max(rows.length, 1))),
   );
-  return rows.map((row) => {
+  return rows.map((row, rank) => {
+    const summaryLimit = charsForRank?.(rank) ?? sharedLimit;
     const { content: _content, excerpt: _excerpt, _rrf_score: _rrfScore,
       source_map: sourceMap, source_refs: _sourceRefs, ...metadata } = row;
     const content = cleanCapturedText(row.content || row.description || row.excerpt || '');
     const map = readDocumentSourceMap(sourceMap, content);
     const refsBudget = map ? Math.min(300, Math.floor(summaryLimit / 4)) : 0;
-    const selected = selectDocumentEvidence(content, query, summaryLimit - refsBudget, [], map ? 'coherent' : 'balanced', map);
+    const reading = map || row.source_family === 'code' ? undefined : withoutLinkTargets(content);
+    const chosen = selectDocumentEvidence(reading?.text ?? content, query, summaryLimit - refsBudget, [], map ? 'coherent' : 'balanced', map);
+    const selected = reading ? { ...chosen, spans: chosen.spans.map(span => reading.toStored(span)),
+      captured_hash: createHash('sha256').update(content).digest('hex'), captured_length: content.length } : chosen;
     const refs = map ? documentSourceRefs(map, content, selected.spans, refsBudget) : undefined;
     return {
       ...metadata,

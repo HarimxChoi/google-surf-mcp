@@ -49,7 +49,8 @@ try {
   assert.match(html.content, /repeatable extraction test/);
   assert.equal(html.title, 'Extraction smoke article');
   const summary = await extract(context, `${base}/article`, { mode: 'abstract', maxChars: 1_500 });
-  assert.match(summary.content, /Concise fixture abstract/);
+  assert.match(summary.content, /repeatable extraction test/);
+  assert.match(summary.description, /Concise fixture abstract/);
 
   const full = await extract(context, `${base}/paper.pdf`, { mode: 'full' });
   assert.equal(full.error, undefined);

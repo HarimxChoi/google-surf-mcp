@@ -543,6 +543,8 @@ async function main(): Promise<void> {
     env: {
       ...inheritedEnvironment(),
       SURF_RESEARCH: 'true',
+      // The collected file keeps hashes, offsets and timings.
+      SURF_RESPONSE_DETAILS: 'true',
       SURF_RETRIEVAL_MODE: spec.retrieval_mode,
     },
     stderr: 'pipe',

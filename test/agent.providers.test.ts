@@ -35,11 +35,11 @@ function makeDeps(root: string, env: NodeJS.ProcessEnv = {}): Deps {
 
 function fakeSearchApi(): SearchApiHandle {
   return {
-    searchGoogle: vi.fn(async (query) => [{
+    searchGoogle: vi.fn(async (query) => ({ results: [{
       title: `API ${query}`,
       url: `https://example.com/${encodeURIComponent(query)}`,
       description: 'SearchApi result',
-    }]),
+    }] })),
     searchScholar: vi.fn(async () => [{
       rank: 1,
       title: 'API paper',
@@ -86,10 +86,10 @@ describe('provider routing', () => {
   it('does not extract out-of-scope API or cached search results', async () => {
     const deps = makeDeps(root, { SURF_SEARCH_PROVIDER: 'searchapi', SURF_RESEARCH: 'false' });
     deps.searchApi = fakeSearchApi();
-    deps.searchApi.searchGoogle = vi.fn(async () => [
+    deps.searchApi.searchGoogle = vi.fn(async () => ({ results: [
       { title: 'Wrong source', url: 'https://other.test/a', description: 'Outside scope' },
       { title: 'Official source', url: 'https://example.org/a', description: 'Inside scope' },
-    ]);
+    ] }));
     deps.readSource = vi.fn(async url => ({ url, content: 'Verified source content.', extraction_quality: 'full_text' }));
     for (let attempt = 0; attempt < 2; attempt++) {
       const response = await searchTool({ query: 'site:example.org source' }, deps);
@@ -104,10 +104,10 @@ describe('provider routing', () => {
   it('filters each parallel query before sharing the extraction budget', async () => {
     const deps = makeDeps(root, { SURF_SEARCH_PROVIDER: 'searchapi', SURF_RESEARCH: 'false' });
     deps.searchApi = fakeSearchApi();
-    deps.searchApi.searchGoogle = vi.fn(async () => [
+    deps.searchApi.searchGoogle = vi.fn(async () => ({ results: [
       { title: 'A', url: 'https://a.test/source', description: 'Source A' },
       { title: 'B', url: 'https://b.test/source', description: 'Source B' },
-    ]);
+    ] }));
     deps.readSource = vi.fn(async url => ({ url, content: 'Verified source content.', extraction_quality: 'full_text' }));
     const response = await searchParallelTool({ queries: ['site:a.test source', 'site:b.test source'] }, deps);
     await applyParallelSearchExtraction(response, { extract_mode: 'full', extract_limit: 2 }, deps);

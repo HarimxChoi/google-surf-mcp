@@ -1,0 +1,7 @@
+// First and next search of a fresh process per project, with memory. usage: coldstart.mjs <root> <queries.jsonl>
+import { readFileSync } from 'node:fs'; import { ResearchService } from '../../build/research/service.js'; import { DEFAULT_RESEARCH_VECTOR_MODEL } from '../../build/research/dense.js';
+const [root, queries] = process.argv.slice(2); if (/google-surf-mcp[\\/]research/i.test(root)) throw new Error('no'); const mb = () => Math.round(process.memoryUsage.rss() / 1048576);
+let t = performance.now(); const s = new ResearchService({ enabled: true, root, openTimeoutMs: 300000, vectorThreads: 4, vectorModel: DEFAULT_RESEARCH_VECTOR_MODEL, fastSearch: true }); s.recoveredDirtyProjects = true; await s.listProjects(); console.log('open', Math.round(performance.now() - t), 'ms', mb(), 'MB');
+const byProject = new Map(); for (const c of readFileSync(queries, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l))) { if (!byProject.has(c.project_id)) byProject.set(c.project_id, []); byProject.get(c.project_id).push(c); }
+for (const [p, cs] of byProject) { const times = []; for (const c of cs.slice(0, 4)) { t = performance.now(); await s.searchBatch(p, c.query, c.variants ?? [], 10); times.push(Math.round(performance.now() - t)); } console.log(p.slice(0, 26), 'ms', times.join(' '), '| rss', mb(), 'MB, indexes', Math.round(s.maintenanceStore().searchIndexes.bytes / 1048576), 'MB'); }
+await s.close(); process.exit(0);

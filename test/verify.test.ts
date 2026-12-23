@@ -19,7 +19,6 @@ function loadDomWithRects(
   const dom = new JSDOM(html, { url: 'https://www.google.com/search?q=test' });
   const doc = dom.window.document;
 
-  // selector → rect override
   const origGetBCR = dom.window.Element.prototype.getBoundingClientRect;
   dom.window.Element.prototype.getBoundingClientRect = function () {
     for (const [selector, rect] of rectMap.entries()) {
@@ -31,12 +30,11 @@ function loadDomWithRects(
             toJSON: () => ({}),
           } as DOMRect;
         }
-      } catch { /* invalid selector or matches issue */ }
+      } catch {}
     }
     return origGetBCR.call(this);
   };
 
-  // window.innerWidth
   Object.defineProperty(dom.window, 'innerWidth', { value: viewportWidth, writable: true });
 
   vi.stubGlobal('document', doc);
@@ -143,14 +141,12 @@ describe('verifyResultsGeometricInBrowser', () => {
     const html = `<html><body>
       <div class="result" id="r1"><h3>T</h3><a href="https://x.com">link</a></div>
     </body></html>`;
-    // Same absolute coord becomes sidebar in a smaller viewport.
     const rects = new Map<string, RectOverride>([
       ['#r1', { x: 700, y: 300, w: 300, h: 80 }],
     ]);
     loadDomWithRects(html, rects, 1024);
 
     const v = verifyResultsGeometricInBrowser({ blockSelector: '.result' });
-    // x=700 / 1024 = 0.68 > organicLeftRatio default 0.65
     expect(v[0].signals.inOrganicRegion).toBe(false);
   });
 });

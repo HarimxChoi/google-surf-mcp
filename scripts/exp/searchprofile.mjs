@@ -1,0 +1,10 @@
+// Time per store call during a few searches. usage: searchprofile.mjs <root> <queries.jsonl> <qid,...>
+import { readFileSync } from 'node:fs'; import { ResearchService } from '../../build/research/service.js'; import { DEFAULT_RESEARCH_VECTOR_MODEL } from '../../build/research/dense.js';
+const [root, queries, qids] = process.argv.slice(2); if (/google-surf-mcp[\\/]research/i.test(root)) throw new Error('no');
+const s = new ResearchService({ enabled: true, root, openTimeoutMs: 300000, vectorThreads: 4, vectorModel: DEFAULT_RESEARCH_VECTOR_MODEL }); await s.listProjects(); await s.requestDrain(); await s.waitForIdle(); const store = s.maintenanceStore(), spent = new Map();
+const wrap = (o, name) => { const f = o[name]; if (typeof f !== 'function') return; o[name] = function (...a) { const t = performance.now(), r = f.apply(this, a); const done = () => { const e = spent.get(name) ?? [0, 0]; e[0]++; e[1] += performance.now() - t; spent.set(name, e); }; if (r?.then) return r.then(v => { done(); return v; }, e => { done(); throw e; }); done(); return r; }; };
+for (const n of Object.getOwnPropertyNames(Object.getPrototypeOf(store))) if (n !== 'constructor' && n !== 'open' && n !== 'withRetrievalReadContext') wrap(store, n);
+for (const n of ['searchFamilies', 'searchAnyWords', 'searchMaterializedGraph', 'graphWordIndex', 'graphSearchHits', 'rerankCandidates', 'embedRerankPassages']) wrap(s, n);
+let maxGap = 0, last = performance.now(); setInterval(() => { const n = performance.now(); maxGap = Math.max(maxGap, n - last - 20); last = n; }, 20).unref();
+for (const c of readFileSync(queries, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)).filter(c => qids.split(',').includes(c.qid))) { spent.clear(); maxGap = 0; const t = performance.now(), r = await s.searchBatch(c.project_id, c.query, c.variants ?? [], 10, [], undefined, undefined, true);
+  console.log(c.qid, Math.round(performance.now() - t), 'ms, longest block', Math.round(maxGap), 'ms', JSON.stringify(r.timings)); for (const [n, [k, ms]] of [...spent].sort((a, b) => b[1][1] - a[1][1]).slice(0, 16)) console.log('   ', n, 'x' + k, Math.round(ms), 'ms'); } process.exit(0);

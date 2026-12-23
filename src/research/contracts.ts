@@ -41,9 +41,7 @@ export interface ProjectRecord {
   active_graph_projection_id?: string;
   graph_dirty_at?: string;
   active_graph_dirty_at?: string;
-  // Set until the code rows of older snapshots are deleted.
   code_prune_pending?: boolean;
-  // Code snapshot whose function texts are complete.
   function_cards_snapshot_id?: string;
   catalog_generation?: number;
   project_profile_asset_id?: string;
@@ -486,14 +484,12 @@ export interface KnowledgeJobRecord {
   schema_version: string;
   algorithm_version: string;
   affected_source_ids: string[];
-  // Set when compact moved the list of a finished job to the archive file.
   affected_source_count?: number;
   affected_sources_archive?: string;
   child_job_ids?: string[];
   attempts: number;
   // Started runs since the job was queued or last finished; a planned stop does not count.
   stalled_attempts?: number;
-  // Set on a failed job that is tried again after this time.
   retry_at?: string;
   revision?: number;
   stage?: string;
@@ -746,7 +742,6 @@ export interface ResearchSearchFilters {
 }
 
 export interface LocalSearchFamilies {
-  // The final order, when the search already merged the lists.
   ranked?: LocalSearchHit[];
   exact: LocalSearchHit[];
   bm25: LocalSearchHit[];

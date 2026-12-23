@@ -1,6 +1,8 @@
 import { readJobHealth } from './jobHealth.js';
 import { buildStatus } from '../runtimeIdentity.js';
 import { autoCompactNotice, readAutoCompact } from './autoCompact.js';
+import { wordingHint } from './service/queries.js';
+import { leanRow } from '../leanResponse.js';
 import type { CallToolResult } from '../response.js';
 import { formatToolResponse, toErrorInfo } from '../response.js';
 import { ResearchQueryInterrupted } from './queryControl.js';
@@ -188,36 +190,27 @@ function utf8Prefix(value: string, maxBytes: number): string {
   return bytes.subarray(0, end).toString('utf8');
 }
 
+// After a search, 76 of 88 opened results were the first or the second. Lower ones only need enough text to be told apart.
+const summaryChars = (rank: number): number => rank < 3 ? 700 : 250;
+
+// Shortens texts before it leaves out results, because a result that is left out cannot be found at all.
 function budgetRankedResults<T extends { description?: string }>(
   rows: T[],
   budgetBytes: number,
 ): { rows: T[]; bytes: number; omitted: number; truncated: boolean } {
-  const selected: T[] = [];
-  let truncated = false;
-  for (const source of rows) {
-    let row = { ...source };
-    const fits = (candidate: T) => Buffer.byteLength(JSON.stringify([...selected, candidate]), 'utf8') <= budgetBytes;
-    if (!fits(row) && row.description) {
-      let low = 0;
-      let high = Math.min(Buffer.byteLength(row.description, 'utf8'), budgetBytes);
-      while (low < high) {
-        const middle = Math.ceil((low + high) / 2);
-        if (fits({ ...source, description: utf8Prefix(source.description!, middle) })) low = middle;
-        else high = middle - 1;
-      }
-      row = { ...source, description: utf8Prefix(source.description!, low) };
-    }
-    if (fits(row)) selected.push(row);
-    else truncated = true;
-    if (row.description !== source.description) truncated = true;
+  const size = (value: T[]) => Buffer.byteLength(JSON.stringify(value), 'utf8');
+  const share = (part: number) => kept.map(row => row.description === undefined || part === 1 ? row
+    : { ...row, description: utf8Prefix(row.description, Math.floor(Buffer.byteLength(row.description, 'utf8') * part)) });
+  const kept = [...rows];
+  while (kept.length && size(share(0)) > budgetBytes) kept.pop();
+  let part = 1;
+  if (size(share(1)) > budgetBytes) {
+    let low = 0, high = 1;
+    for (let step = 0; step < 12; step++) { part = (low + high) / 2; if (size(share(part)) > budgetBytes) high = part; else low = part; }
+    part = low;
   }
-  const bytes = Buffer.byteLength(JSON.stringify(selected), 'utf8');
-  return {
-    rows: selected,
-    bytes,
-    omitted: rows.length - selected.length,
-    truncated,
-  };
+  const selected = share(part);
+  return { rows: selected, bytes: size(selected), omitted: rows.length - selected.length, truncated: part < 1 || selected.length < rows.length };
 }
 
 export async function projectMemorySearchTool(
@@ -255,6 +248,7 @@ export async function projectMemorySearchTool(
         groups.length,
         new Set(groups.flatMap((group) => group.results.map((hit) => hit.source_family))).size,
       );
+      const hint = wordingHint(input.queries);
       const groupBudget = Math.max(1, Math.floor(resultBudget / groups.length));
       const compactGroups = groups.map((group) => {
         const compact = compactRankedResults(group.query, group.results.map((hit) => ({
@@ -274,7 +268,7 @@ export async function projectMemorySearchTool(
           retrieval_families: hit.retrieval_families
             ?? (hit.retrieval_family ? [hit.retrieval_family] : []),
           score: hit.score,
-        })));
+        })), summaryChars).map(row => leanRow(row, scope.length === 1));
         const budgeted = budgetRankedResults(compact, groupBudget);
         return {
           id: group.id,
@@ -296,6 +290,7 @@ export async function projectMemorySearchTool(
           provider: 'local',
           project_ids: scope,
           grouped: true,
+          ...(hint ? { search_hint: hint } : {}),
           query_count: compactGroups.length,
           query_execution: 'single_broker_request',
           response_budget_bytes: resultBudget,
@@ -339,14 +334,14 @@ export async function projectMemorySearchTool(
       retrieval_families: hit.retrieval_families
         ?? (hit.retrieval_family ? [hit.retrieval_family] : []),
       score: hit.score,
-    })));
+    })), summaryChars).map(row => leanRow(row, scope.length === 1));
     const resultBudget = input.response_budget_bytes ?? adaptiveResponseBudget(
       new Set(hits.map((hit) => hit.url || hit.document_id)).size, 1,
       new Set(hits.map((hit) => hit.source_family)).size,
     );
     const budgeted = budgetRankedResults(compact, resultBudget);
     const results = budgeted.rows;
-    const vectorEnabled = service.status().vector === 'on', notice = autoCompactNotice(service.status().root);
+    const vectorEnabled = service.status().vector === 'on', notice = autoCompactNotice(service.status().root), hint = wordingHint([{ query: input.query!, query_variants: input.query_variants }]);
     return formatToolResponse({
       query: input.query,
       results,
@@ -354,6 +349,7 @@ export async function projectMemorySearchTool(
       meta: {
         provider: 'local',
         ...(notice ? { notice } : {}),
+        ...(hint ? { search_hint: hint } : {}),
         project_ids: scope,
         retrieval_lanes: input.filters?.retrieval_lanes ?? ['exact', 'bm25', ...(vectorEnabled ? ['vector'] : []), 'graph'],
         fusion: 'rrf',
@@ -833,7 +829,6 @@ export async function projectMemoryTool(
         changed_paths: input.changed_paths,
         removed_paths: input.removed_paths,
       });
-      // The files can be searched when this job has written their function texts.
       const waited = index.job_id && index.job_status !== 'done'
         ? (await service.waitForJob(projectId, index.job_id, Number.MAX_SAFE_INTEGER, 60_000)).job : undefined;
       const status = waited?.status ?? 'done';

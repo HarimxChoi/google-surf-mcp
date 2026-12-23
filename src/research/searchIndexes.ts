@@ -1,8 +1,7 @@
-// Word and vector indexes of one project, held in memory. They replace searches that scan every project in the embedded database.
 import { join } from 'node:path';
 import { RecordId, type Surreal } from 'surrealdb';
 import type { GraphNodeRecord } from './contracts.js';
-import { WordIndex, type WordIndexState } from './anyWords.js';
+import { mapLimited, WordIndex, type WordIndexState } from './anyWords.js';
 import { distinctCards, type FunctionCard } from './functionCards.js';
 import { cleanSearchCache, SearchCache } from './searchCache.js';
 
@@ -59,21 +58,20 @@ export class SearchIndexes {
   }
 
   private async loadTexts(members: Array<[document: string, set: string]>): Promise<{ rows: Row[]; texts: string[] }> {
-    const db = await this.open(), rows: Row[] = [], texts: string[] = [];
-    for (let start = 0; start < members.length; start += 200) {
+    const db = await this.open(), rows: Row[] = [], texts: string[] = [], starts = Array.from({ length: Math.ceil(members.length / 200) }, (_, page) => page * 200);
+    const pages = await mapLimited(starts, 4, async start => {
       // One statement per document uses the index; a list of documents scans the whole table.
       const bindings: Record<string, string> = {}, statements = members.slice(start, start + 200).map(([document, set], n) => {
         bindings[`d${n}`] = document;
         if (set) bindings[`s${n}`] = set;
-        return `SELECT id, document_id, chunk_index, text FROM chunk WHERE document_id = $d${n} AND chunk_set_id = ${set ? `$s${n}` : 'NONE'}`;
+        return `SELECT VALUE [id, document_id, chunk_index, text] FROM chunk WHERE document_id = $d${n} AND chunk_set_id = ${set ? `$s${n}` : 'NONE'}`;
       });
-      const pages = await db.query<Array<Array<{ id: RecordId; document_id: string; chunk_index: number; text: string }>>>(statements.join(';'), bindings).collect();
-      for (const { text, id, ...row } of pages.flat()) { rows.push({ ...row, id: String(id.id) }); texts.push(text); }
-    }
+      return (await db.query<Array<Array<[RecordId, string, number, string]>>>(statements.join(';'), bindings).collect()).flat();
+    });
+    for (const [id, document_id, chunk_index, text] of pages.flat()) { rows.push({ document_id, chunk_index, id: String(id.id) }); texts.push(text); }
     return { rows, texts };
   }
 
-  // Later changes go into a small second index until they reach a tenth of the first.
   private async documentWords(projectId: string): Promise<DocumentWords> {
     return (await this.documents.get(projectId, async held => {
       const version = this.textVersions.get(projectId) ?? 0;
@@ -93,7 +91,6 @@ export class SearchIndexes {
     }))!;
   }
 
-  // The best passage of every matching document.
   async searchDocuments(projectId: string, words: string[][], limit: number, allowed?: Set<string>): Promise<Array<Row & { score: number }>> {
     const index = await this.documentWords(projectId), { rows, members, current, added } = index;
     const found = index.words.search(words, limit * 20, row => {
@@ -121,7 +118,6 @@ export class SearchIndexes {
         loaded.values.set(values, loaded.ids.length * DIMENSIONS);
         loaded.ids.push(id); loaded.hashes.push(hash); loaded.sources.push(source);
       };
-      // Only new and changed vectors are read from the database.
       const missing: RecordId[] = [];
       for (const [id, source, hash] of listed) {
         const row = known.get(`${String(id.id)}\0${hash}`);
@@ -138,7 +134,6 @@ export class SearchIndexes {
     }))!;
   }
 
-  // Exact cosine ranking of all document vectors, one row per document. Undefined when the project has no vector of this model.
   async searchVectors(projectId: string, model: string, version: string, embedding: number[], limit: number, allowed?: Set<string>): Promise<Array<{ id: string; score: number }> | undefined> {
     const { ids, sources, values } = await this.documentVectors(projectId, model, version);
     if (!ids.length) return undefined;
@@ -152,7 +147,6 @@ export class SearchIndexes {
     return [...best.values()].sort((left, right) => right.score - left.score || (left.id < right.id ? -1 : 1)).slice(0, limit);
   }
 
-  // Word matches over whole functions and file parts, copies collapsed, one hit per file.
   async searchFunctions(projectId: string, snapshot: string, words: string[][], limit: number, load: () => Promise<FunctionCard[]>, allowed?: Set<string>): Promise<Array<Card & { score: number }>> {
     const index = await this.functions.get(projectId, async held => {
       if (held?.snapshot === snapshot) return { value: held };

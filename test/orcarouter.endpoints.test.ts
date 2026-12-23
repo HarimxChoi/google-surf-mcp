@@ -58,9 +58,7 @@ describe('OrcaRouter endpoint resolution', () => {
 
   it('never derives one origin from the other', () => {
     const endpoints = resolveEndpoints({ ORCA_AUTH_BASE_URL: 'https://auth.example.test' });
-    // Auth override must not move the inference origin.
     expect(endpoints.apiBase).toBe(DEFAULT_API_BASE);
-    // The inference URL must not be hostname-swapped from the auth origin.
     expect(endpoints.chatCompletionsUrl).not.toContain('auth.example.test');
   });
 });

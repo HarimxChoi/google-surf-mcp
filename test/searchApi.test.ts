@@ -69,7 +69,7 @@ describe('SearchApiClient', () => {
     }) as unknown as typeof fetch;
     const client = new SearchApiClient('secret-key', fetchFn);
 
-    const results = await client.searchGoogle('OpenAI', 12, 'en-US');
+    const { results } = await client.searchGoogle('OpenAI', 12, 'en-US');
 
     expect(results).toHaveLength(12);
     expect(fetchFn).toHaveBeenCalledTimes(2);

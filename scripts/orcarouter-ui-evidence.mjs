@@ -21,7 +21,6 @@ import { resolve } from 'node:path';
 import { startUiServer } from '../build/orcarouter/ui.js';
 
 const OUT_DIR = resolve(process.env.ORCA_EVIDENCE_DIR ?? 'artifacts/orcarouter-ui');
-/** Falls back to Playwright's bundled browser when the system one is absent. */
 const CHROMIUM = process.env.CHROMIUM_PATH
   ?? (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
 const CATALOG_URL = 'https://api.orcarouter.ai/v1/models?capability=chat';
@@ -43,7 +42,6 @@ function check(condition, message) {
   console.error(`  ok: ${message}`);
 }
 
-/** Right edge alignment: the panel must line up with its trigger within 2px. */
 async function panelGeometry(page, triggerSel, panelSel) {
   return page.evaluate(([t, p]) => {
     const trigger = document.querySelector(t);
@@ -105,8 +103,6 @@ async function shoot(page, name, minWidth = 800, minHeight = 450) {
 const server = await startUiServer();
 console.error(`UI server: ${server.url}`);
 
-// Read the live catalog through the same server-side path the page uses, so the
-// manifest counts and the rendered options come from one source.
 const chatPayload = await (await fetch(`${server.url}api/models?capability=chat`)).json();
 const imagePayload = await (await fetch(`${server.url}api/models?capability=chat&input_modality=image`)).json();
 check(chatPayload.source === 'live' && !chatPayload.degraded,
@@ -122,14 +118,12 @@ const browser = await chromium.launch({
 });
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
 
-// Fail loudly on any console error or leaked key in the page.
 const consoleErrors = [];
 page.on('console', (msg) => { if (msg.type() === 'error') consoleErrors.push(msg.text()); });
 page.on('pageerror', (error) => consoleErrors.push(String(error)));
 
 await page.goto(server.url, { waitUntil: 'networkidle' });
 
-// ---- 1. auth-methods: both entry points, masked key field -------------------
 await page.waitForSelector('#api-key');
 const auth = await page.evaluate(() => {
   const key = document.querySelector('#api-key');
@@ -174,14 +168,12 @@ check(keyLeak.placeholder === 'sk-orca-...', `the field is labelled with a key h
 
 await shoot(page, 'auth-methods');
 
-// ---- 2. text-model-dropdown ------------------------------------------------
 await page.click('#text-trigger');
 await page.waitForSelector('#text-listbox [role="option"]');
 const textGeo = await panelGeometry(page, '#text-trigger', '#text-listbox');
 assertPanel(textGeo, 'text selector');
 check(textGeo.itemCount === chatPayload.count,
   `text selector offers every discovered chat model (${textGeo.itemCount})`);
-// The rendered options are the filtered catalog, not a hand-written sample.
 const renderedText = await page.$$eval('#text-listbox [role="option"]',
   (nodes) => nodes.map((n) => n.dataset.modelId));
 const expectedText = chatPayload.models.map((m) => m.id);
@@ -193,9 +185,8 @@ const nonChat = await page.$$eval('#text-listbox [role="option"]',
 check(nonChat.length === 0, 'no model outside the discovered chat catalog is offered');
 
 await shoot(page, 'text-model-dropdown');
-await page.click('#text-trigger'); // close
+await page.click('#text-trigger');
 
-// ---- 3. multimodal-model-dropdown ------------------------------------------
 await page.click('#add-image');
 await page.waitForFunction(() => document.getElementById('attachment-pill').textContent.includes('image'));
 // Wait for the recomputed selector: it must be re-derived after the attachment.
@@ -213,8 +204,6 @@ check(mmGeo.itemCount === imagePayload.count,
 
 const renderedMm = await page.$$eval('#mm-listbox [role="option"]',
   (nodes) => nodes.map((n) => n.dataset.modelId));
-// Models the text catalog offers but the image catalog does not are text-only:
-// none of them may survive into the multimodal selector.
 const imageIds = imagePayload.models.map((m) => m.id);
 const textOnlyIds = expectedText.filter((id) => !imageIds.includes(id));
 const leaked = textOnlyIds.filter((id) => renderedMm.includes(id));
@@ -222,7 +211,6 @@ check(textOnlyIds.length > 0,
   `the text catalog has ${textOnlyIds.length} text-only models to exclude (e.g. ${textOnlyIds[0]})`);
 check(leaked.length === 0,
   `no text-only model remains in the multimodal selector (${textOnlyIds.length} excluded, ${leaked.length} leaked)`);
-// Every offered model is an image-input chat model, byte-for-byte the filtered catalog.
 check(JSON.stringify(renderedMm) === JSON.stringify(imageIds),
   `multimodal options are exactly the ${imageIds.length} image-input chat models`);
 

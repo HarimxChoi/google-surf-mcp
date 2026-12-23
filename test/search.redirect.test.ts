@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { resolveGoogleResult, resolveGoogleResultUrl } from '../src/search.js';
+import { GoogleLinks } from '../src/googleLinks.js';
+import { enforceSearchSiteScope } from '../src/searchScope.js';
+import { formatToolResponse } from '../src/response.js';
 
 describe('Google result redirect resolution', () => {
   it('honors a delayed Google-only refresh without fetching the external destination', async () => {
@@ -67,5 +70,20 @@ describe('Google result redirect resolution', () => {
     })) as typeof fetch;
     await expect(resolveGoogleResultUrl('https://www.google.com/goto?url=opaque', fetchFn))
       .resolves.toBeUndefined();
+  });
+
+  it('keeps the remaining links after the first one that Google will not open', async () => {
+    const resolve = vi.fn().mockResolvedValueOnce({ url: 'https://a.example/' }).mockResolvedValue({ reason: 'verification_required' });
+    const links = new GoogleLinks(false, resolve), link = (name: string) => `https://www.google.com/goto?url=${name}`;
+    expect(await links.address(link('a'))).toEqual({ url: 'https://a.example/' });
+    expect(await links.address(link('b'))).toEqual({ url: link('b'), hidden: true, reason: 'verification_required' });
+    expect(await links.address(link('c'))).toEqual({ url: link('c'), hidden: true });
+    expect(resolve).toHaveBeenCalledTimes(2);
+  });
+
+  it('judges a hidden address by the site that Google shows', () => {
+    const row = (site: string) => ({ title: site, url: `https://www.google.com/goto?url=${site}`, description: '', site });
+    const scoped = enforceSearchSiteScope(formatToolResponse({ query: 'site:github.com cache', results: [row('github.com'), row('gist.github.com'), row('github.com.evil.example')] }));
+    expect((scoped.structuredContent?.results as Array<{ site: string }>).map(result => result.site)).toEqual(['github.com', 'gist.github.com']);
   });
 });

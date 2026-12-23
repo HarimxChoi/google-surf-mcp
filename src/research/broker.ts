@@ -74,6 +74,7 @@ export const RESEARCH_BROKER_METHODS = new Set([
   'requestDrain',
   'rerankCandidates',
   'researchSearchContext',
+  'storedPage',
   'restoreAssertion',
   'restoreProject',
   'search',
@@ -115,6 +116,7 @@ export const RESEARCH_BROKER_READ_METHODS = new Set([
   'probe',
   'rerankCandidates',
   'researchSearchContext',
+  'storedPage',
   'search',
   'searchBatch',
   'searchGrouped',
@@ -207,7 +209,6 @@ export interface ResearchBrokerClientOptions {
   readConcurrency?: number;
   processPath?: string;
   workerSoftMemoryBytes?: number;
-  // Off unless the caller asks for it.
   autoCompact?: boolean;
   autoCompactMinBytes?: number;
   autoCompactIdleMs?: number;
@@ -373,7 +374,6 @@ class ResearchBrokerClient {
     this.currentStatus = { ...this.currentStatus, state: 'broker_disconnected' };
   }
 
-  // A worker that is not used stops by itself. A request that meets it at that moment goes to the next worker.
   async call(method: string, args: unknown[], signal?: AbortSignal, startIfNeeded = true): Promise<unknown> {
     for (let attempt = 0; ; attempt++) {
       try { return await this.send(method, args, signal, startIfNeeded); } catch (error) {

@@ -3,11 +3,9 @@ import { rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { KnowledgeJobRecord } from './contracts.js';
 
-// Runs without a finished result before a job waits for an operator instead of trying again.
 export const MAX_STALLED_ATTEMPTS = 5;
 const TRANSIENT = /exceeded the timeout|timed? ?out|conflict|resource busy|can be retried|ENOSPC|EBUSY|EMFILE/i;
 
-// Seconds grow with the fourth power of the attempt (1, 16, 81, 256), at most five minutes, with 10% jitter.
 export function retryAt(job: Pick<KnowledgeJobRecord, 'stalled_attempts'>, error: string, now = Date.now(), random = Math.random()): string | undefined {
   const attempt = Math.max(1, job.stalled_attempts ?? 1);
   if (attempt >= MAX_STALLED_ATTEMPTS || !TRANSIENT.test(error)) return undefined;
@@ -18,7 +16,6 @@ export interface JobHealth {
   observed_at: string;
   queued: number;
   running: number;
-  // Failed jobs that will be tried again, and those that need `job requeue` or a new request.
   retrying: number;
   failed: number;
   oldest_unfinished_at?: string;

@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-// Mock browser.js so the test exercises mutex logic without real Chrome launch.
 const launchMock = vi.fn();
 const getPageMock = vi.fn();
 const closeMock = vi.fn();
@@ -20,7 +19,6 @@ describe('recoverFromCaptcha mutex', () => {
     // closeMock must return a Promise for `await ctx.close().catch(...)` to work
     closeMock.mockResolvedValue(undefined);
 
-    // launch returns ctx with close()
     launchMock.mockImplementation(async () => ({
       close: closeMock,
     }));
@@ -43,7 +41,6 @@ describe('recoverFromCaptcha mutex', () => {
     expect(r1).toBeUndefined();
     expect(r2).toBeUndefined();
     expect(launchMock).toHaveBeenCalledTimes(1);
-    // ctx.close() called once for the single launch
     expect(closeMock).toHaveBeenCalledTimes(1);
   }, 10_000);
 

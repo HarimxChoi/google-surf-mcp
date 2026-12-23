@@ -20,3 +20,4 @@ eval-*.md
 RELEASE-PLAN.md
 V0.5-REVIEW-AND-DECISIONS.md
 v*.patch
+__pycache__/

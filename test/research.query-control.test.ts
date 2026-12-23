@@ -340,7 +340,7 @@ describe('lightweight query execution', () => {
     f.exact.mockResolvedValue([{ ...hit(), description: '\\"\n한글🙂'.repeat(1_000) }]);
     const response = await projectMemorySearchTool({ project_id: 'project', query: 'evidence',
       response_budget_bytes: 1_000, filters: { retrieval_lanes: ['exact'] } }, f.service);
-    expect(response.structuredContent?.results).toEqual([expect.objectContaining({ record_id: 'evidence', revision_id: 'revision-1', body_handle: 'evidence' })]);
+    expect(response.structuredContent?.results).toEqual([expect.objectContaining({ record_id: 'evidence', revision_id: 'revision-1' })]);
     expect(Buffer.byteLength(JSON.stringify(response.structuredContent?.results))).toBeLessThanOrEqual(1_000);
     expect(response.structuredContent?.meta).toMatchObject({ response_budget_policy: 'caller' });
     expect(JSON.stringify(response.structuredContent?.results)).not.toContain('\uFFFD');

@@ -40,7 +40,6 @@ describe('automatic compact', () => {
     await writeAutoCompact(root, { status: 'blocked', reason: 'disk', bytes: 2_000 });
     expect(await due()).toBeUndefined();
     expect(autoCompactNotice(root)).toContain('disk');
-    // It stays planned until a run has finished, also after many errors.
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 25 * 60 * 60_000 });
     expect(await due()).toBe(2_000);
     await writeAutoCompact(root, { status: 'blocked', reason: 'disk', bytes: 2_000, errors: 20 });
@@ -49,7 +48,6 @@ describe('automatic compact', () => {
     vi.setSystemTime(Date.now() + 2 * 24 * 60 * 60_000);
     expect(await due()).toBe(2_000);
     vi.useRealTimers();
-    // Afterwards the store is left alone, also when the user put the old copy back.
     await writeAutoCompact(root, { status: 'done', bytes: 2_000, bytes_after: 1, old_store: 'x' });
     expect(await due()).toBeUndefined();
     await writeAutoCompact(root, { status: 'running' });
@@ -99,7 +97,6 @@ describe('automatic compact', () => {
     await service.close();
     await until(() => readAutoCompact(root)?.status === 'done');
     expect((await readdir(root)).filter(name => name.startsWith('compact-new'))).toEqual([]);
-    // Nothing starts a second run, not even for the restored old store.
     const [old] = (await readdir(root)).filter(name => name.startsWith('before-compact-'));
     await quiet(root);
     await rename(join(root, 'surreal'), join(root, 'compacted'));
@@ -141,7 +138,6 @@ describe('automatic compact', () => {
     service = connect(root);
     expect((await service.searchBatch('trees', 'calibration statistics', [], 3)).results[0].title).toContain('maple');
     await until(() => !readCompactMarker(root)?.update_pending);
-    // The record whose index job had failed is found now.
     expect((await service.searchBatch('trees', 'orchard february', [], 3)).results[0].title).toBe('pruning calendar');
     await service.close();
     await quiet(root);

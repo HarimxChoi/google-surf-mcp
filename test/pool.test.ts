@@ -3,11 +3,9 @@ import { EventEmitter } from 'node:events';
 import type { BrowserContext } from 'playwright';
 import { SearchPool, wireWorkerDeadOnClose } from '../src/pool.js';
 
-// no real chrome; mocks worker objects directly
 describe('SearchPool acquire/release queue', () => {
   it('queues acquires when all workers are busy and unblocks on release', async () => {
     const pool = new SearchPool(2);
-    // mock ctx must satisfy isContextAlive() → ctx.pages() returns array
     const fakeCtx = { pages: () => [], close: async () => {} } as never;
     (pool as any).workers = [
       { ctx: fakeCtx, busy: false },
@@ -43,9 +41,7 @@ describe('SearchPool acquire/release queue', () => {
 
     const acquire = (pool as any).acquire.bind(pool) as () => Promise<any>;
 
-    // hold the only worker
     await acquire();
-    // queue a second acquire that waits
     const queued = acquire();
     let rejected: Error | null = null;
     queued.catch(e => { rejected = e; });

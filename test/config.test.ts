@@ -34,8 +34,7 @@ describe('loadConfig', () => {
   it('parses SURF_HEADLESS=false correctly', () => {
     expect(loadConfig({ SURF_HEADLESS: 'false' }).headless).toBe(false);
     expect(loadConfig({ SURF_HEADLESS: 'true' }).headless).toBe(true);
-    // anything else → default true
-    expect(loadConfig({ SURF_HEADLESS: 'yes' }).headless).toBe(false); // not 'true' → false (parseBool default false-or-default applies)
+    expect(loadConfig({ SURF_HEADLESS: 'yes' }).headless).toBe(false);
   });
 
   it('falls back when SURF_TZ is invalid (no throw)', () => {

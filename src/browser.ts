@@ -76,7 +76,6 @@ const SYSTEM_TZ = (() => {
 export interface LaunchOpts {
   profileDir: string;
   headless?: boolean;
-  // false = bare playwright (cascade default); true = stealth plugin fallback.
   stealth?: boolean;
   // Required when running behind a MITM HTTPS proxy (cloud sandboxes).
   insecureTls?: boolean;

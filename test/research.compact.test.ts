@@ -42,7 +42,6 @@ describe('compact', () => {
       update: { records: 1, graphs: 1, jobs: { finished: 0, removed: 1 }, failures: [] }, jobs: { archived_jobs: 1 },
     });
     expect(isCompacted(root)).toBe(true);
-    // The old store is kept as it was, and nothing of the work directory is left.
     expect((await readdir(join(report.old_store, 'surreal', 'rocksdb'))).length).toBeGreaterThan(0);
     expect((await readdir(join(report.old_store, 'graphs'))).length).toBeGreaterThan(0);
     expect(existsSync(join(report.old_store, 'surreal', 'compact.json'))).toBe(false);
@@ -50,13 +49,11 @@ describe('compact', () => {
 
     const after = await phase('check', root);
     expect(after).toMatchObject({ compacted: true, keyword: [pageId], degraded: [], old_graph_rows: 0 });
-    // One fact with the evidence of all three is left; the record can be found, and its failed job and the old indexes are gone.
     expect(after.heights.map((row: any) => [row.value, row.evidence_ids.length])).toEqual([[40, 2], [41, 0]]);
     expect(after.heights[0]).toMatchObject({ assertion_id: repeated[0], recorded_at: before.heights.find((row: any) => row.assertion_id === repeated[0]).recorded_at });
     expect(after).toMatchObject({ evidence: ['body', 'title'], record: ['pruning calendar'], record_jobs: [], indexes: 0 });
     expect(after.fast[0]).toBe('pruning calendar');
     expect((await readdir(join(root, 'archive'))).filter(name => name.startsWith('merged-facts-'))).toHaveLength(1);
-    // The graph is the same, except for the merged rows, the record, and that the reconnected page has its text back.
     const page = after.graph.nodes.find((node: any) => node.label === 'cedar report');
     expect(page.text).toContain('extended context');
     delete page.text;
@@ -65,7 +62,6 @@ describe('compact', () => {
     const known = new Set(before.graph.nodes.map((node: any) => node.node_id));
     expect(after.graph.nodes.filter((node: any) => known.has(node.node_id))).toEqual(before.graph.nodes.filter((node: any) => ids.has(node.node_id)));
     expect(after.vector[0]).toContain('birch');
-    // "unrelated" occurs nowhere; the page is still found by its other words.
     expect(after.partial[0]).toContain('maple');
     expect(after.status.affected_source_count).toBe(300);
     expect(after.status).not.toHaveProperty('affected_sources_archive');
@@ -77,7 +73,6 @@ describe('compact', () => {
     expect((await phase('compact', root)).steps).toMatchObject({ documents: { relinked: 0 }, vectors: { relabeled: 0 },
       jobs: { archived_jobs: 0 }, facts: { facts_merged: 0, evidence_merged: 0 }, update: { jobs: { finished: 0, removed: 1 }, failures: [] } });
 
-    // Fast search can be switched off again.
     const database = await phase('check-database', root);
     expect(database.keyword).toEqual(['pruning calendar']);
     expect(database.search[0]).toContain('maple');

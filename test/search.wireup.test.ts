@@ -107,7 +107,6 @@ describe('wire-up: pickAndScoreResults', () => {
     expect(outcome.results.map((r) => r.title)).toContain('\uAD11\uACE0 \uC5C6\uB294 \uBB34\uB8CC VPN \uCD94\uCC9C');
   });
 
-  // The leader finds one result, the peer finds five: broken but never empty.
   it('flags partial degradation when a peer strategy finds far more', async () => {
     const rows = Array.from({ length: 5 }, (_, i) => `
       <div data-hveid="h${i}" jscontroller="c${i}">

@@ -1,14 +1,3 @@
-// OAuth 2.0 + PKCE against OrcaRouter.
-//
-// Flow A (loopback redirect) is the default: the connect command is a local
-// process that can bind 127.0.0.1, so the code comes back on its own. Flow B
-// (out-of-band) is offered for sessions with a browser but no reachable
-// loopback listener. Both always send S256 — a user can pick "Show me a code"
-// on the consent screen even in Flow A, so `plain` is never safe here.
-//
-// The exchanged value is a durable OrcaRouter API key, not an OAuth access
-// token. There is no refresh grant: the key is reused until revoked.
-
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -41,12 +30,10 @@ export interface PkceAttempt {
 
 export interface PkceAttemptOptions {
   appName: string;
-  /** `oob` for Flow B, or the concrete loopback callback URL for Flow A. */
   callbackUrl: string;
   scope?: string;
   loginHint?: string;
   workspaceHint?: string;
-  /** Force re-approval even when the user approved this app before. */
   prompt?: 'consent';
 }
 
@@ -54,15 +41,10 @@ function base64url(raw: Buffer): string {
   return raw.toString('base64url');
 }
 
-/** `base64url(sha256(verifier))`, unpadded. */
 export function codeChallenge(verifier: string): string {
   return base64url(createHash('sha256').update(verifier).digest());
 }
 
-/**
- * Build a fresh attempt. The verifier and state come from the cryptographic RNG
- * on every call — never a timestamp, a username, or a fixed salt.
- */
 export function createPkceAttempt(
   endpoints: OrcaEndpoints,
   options: PkceAttemptOptions,
@@ -85,7 +67,6 @@ export function createPkceAttempt(
   return { verifier, challenge, state, callbackUrl: options.callbackUrl, authorizeUrl: url.toString() };
 }
 
-/** Constant-time comparison that does not leak length through timing. */
 export function safeEqual(a: string, b: string): boolean {
   const left = createHash('sha256').update(a).digest();
   const right = createHash('sha256').update(b).digest();
@@ -98,10 +79,6 @@ export interface ExchangeResult {
   userId?: string;
 }
 
-/**
- * Exchange an auth code for a durable key. Form encoding is accepted by the
- * endpoint but JSON is what the flow documents, so JSON is what is sent.
- */
 export async function exchangeCode(
   endpoints: OrcaEndpoints,
   code: string,
@@ -185,7 +162,6 @@ function errorName(error: unknown): string {
 }
 
 export interface ConnectResult extends ExchangeResult {
-  /** True when the granted scope is not the scope this client asked for. */
   scopeDowngraded: boolean;
 }
 
@@ -207,16 +183,13 @@ export interface LoopbackConnectOptions {
   appName: string;
   scope?: string;
   loginHint?: string;
-  /** Receives the authorize URL; the caller opens a browser or prints it. */
   onAuthorizeUrl: (url: string) => void;
-  /** Milliseconds to wait for the browser before giving up. */
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
   env?: Record<string, string | undefined>;
 }
 
 export interface LoopbackConnectDeps {
-  /** Injected so tests can drive a fake consent server end to end. */
   listen?: (handler: (code: string, state: string) => void) => Promise<{
     port: number;
     waitForCode: () => Promise<{ code?: string; state?: string; error?: string }>;
@@ -249,7 +222,6 @@ export async function connectLoopback(
 
     const callback = await withTimeout(waitForCode(), timeoutMs, close);
 
-    // Compare state before doing anything else with the payload.
     if (callback.error) {
       throw new OrcaAuthError('access_denied', `OrcaRouter authorization was refused: ${callback.error}`);
     }
@@ -331,7 +303,6 @@ async function startCallbackListener(): Promise<{
       try {
         server.close();
       } catch {
-        // already closed
       }
     },
   };
@@ -342,13 +313,11 @@ export interface OutOfBandConnectOptions {
   scope?: string;
   loginHint?: string;
   onAuthorizeUrl: (url: string) => void;
-  /** Supplies the code the consent screen displayed. */
   readCode: () => Promise<string>;
   fetchImpl?: typeof fetch;
   env?: Record<string, string | undefined>;
 }
 
-/** Flow B — for a session with a browser but no reachable loopback listener. */
 export async function connectOutOfBand(
   options: OutOfBandConnectOptions,
   endpoints: OrcaEndpoints = resolveEndpoints(options.env ?? process.env),
@@ -356,7 +325,6 @@ export async function connectOutOfBand(
   const env = options.env ?? process.env;
   const scope = options.scope ?? DEFAULT_SCOPE;
   const attempt = createPkceAttempt(endpoints, {
-    // The literal three letters: the mode is asked for, not guessed at.
     callbackUrl: 'oob',
     appName: options.appName,
     scope,
@@ -371,7 +339,6 @@ export async function connectOutOfBand(
   return persistConnectResult(exchanged, scope, env);
 }
 
-/** Discovery document URL for deployments that prefer to read the endpoints. */
 export function discoveryUrl(endpoints: OrcaEndpoints): string {
   return `${endpoints.authBase}${AUTH_PATHS.discovery}`;
 }

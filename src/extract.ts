@@ -1,3 +1,4 @@
+import { MAX_RESEARCH_CAPTURE_CHARS } from './searchLimits.js';
 import { isUtf8 } from 'node:buffer';
 import { createRequire } from 'node:module';
 import { lookup } from 'node:dns/promises';
@@ -57,6 +58,7 @@ export interface ExtractResult extends DocumentMetadata {
   document_format?: 'docx' | 'pptx' | 'hwp' | 'hwpx';
   document_catalog?: DocumentCatalog;
   contains_sensitive_content?: boolean;
+  captured_at?: string;
   error?: string;
 }
 
@@ -164,7 +166,6 @@ export interface ExtractOptions {
   navTimeoutMs?: number;
   fence?: boolean;
   mode?: ExtractMode;
-  // Read HTML in the browser even when the fetched HTML already holds an article.
   render?: boolean;
 }
 
@@ -180,6 +181,7 @@ interface DiscoveryResult {
   metadata?: DocumentMetadata;
   finalUrl?: string;
   html?: { body: Buffer; charset?: string };
+  described?: ExtractResult;
 }
 
 class SourceSizeError extends Error {}
@@ -394,13 +396,14 @@ async function discoverViaFetch(
     }
   }
 
+  let described: ExtractResult | undefined;
   if (metaAbstract) {
     const quality = classifyExtractedText(metadata.title ?? '', metaAbstract.content);
     if (quality.extraction_quality === 'blocked' || quality.extraction_quality === 'consent_required') {
       return { result: { url: r.finalUrl, ...metadata, ...quality, error: quality.quality_reason } };
     }
     const content = metaAbstract.content.slice(0, maxChars);
-    return { result: {
+    described = {
       url: r.finalUrl,
       ...metadata,
       content,
@@ -409,7 +412,7 @@ async function discoverViaFetch(
       source_length: metaAbstract.content.length,
       truncated: metaAbstract.content.length > maxChars,
       extraction_quality: 'meta_abstract',
-    } };
+    };
   }
 
   if (mode === 'metadata') {
@@ -422,7 +425,7 @@ async function discoverViaFetch(
     } };
   }
 
-  return { result: null, metadata, finalUrl: r.finalUrl, html: { body: r.buf, charset } };
+  return { result: null, metadata, finalUrl: r.finalUrl, html: { body: r.buf, charset }, ...(described ? { described } : {}) };
 }
 
 const STATIC_HTML_MIN_CHARS = 300;
@@ -432,8 +435,6 @@ const STATIC_HTML_MAX_BYTES = 3 * 1024 * 1024;
 const SPACE = /\s+/g;
 const PLACEHOLDERS = '[class*="skeleton" i], [class*="shimmer" i]';
 
-// Length of the readable text, and whether scripts of the page still have content to add: tables kept in comments,
-// fragments that are fetched later, or placeholders for them.
 function pageText(document: Document): { length: number; unfinished: boolean } {
   let length = 0, hidden = false;
   const walker = document.createTreeWalker(document.body, 4 | 128);
@@ -532,8 +533,10 @@ export async function extract(
   }
   if (mode === 'metadata') return { url, extraction_quality: 'metadata_only' };
 
-  const parsed = opts.render ? null : await extractStaticHtml(url, discovery, maxChars, fence).catch(() => null);
-  if (parsed && !parsed.partial) return parsed.result;
+  const short = mode === 'abstract', parsed = opts.render ? null
+    : await extractStaticHtml(url, discovery, short ? MAX_RESEARCH_CAPTURE_CHARS : maxChars, fence).catch(() => null);
+  if (parsed && (short || !parsed.partial)) return parsed.result;
+  if (discovery.described) return discovery.described;
   const rendered = await renderPage(ctx, url, discovery, maxChars, navTimeoutMs, fence);
   // Scripts can also hide text that the HTML has. A much shorter reading does not replace the article.
   return parsed && (rendered.error || (rendered.source_length ?? 0) < parsed.result.source_length! * 0.8) ? parsed.result : rendered;

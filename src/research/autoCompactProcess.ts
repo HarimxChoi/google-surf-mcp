@@ -1,4 +1,3 @@
-// Started by the broker when a large store is not in use. Copies and cleans the store; the next broker indexes the projects.
 import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -36,7 +35,6 @@ if (process.argv.includes('--stage')) {
     desktopNotice(`The project database was compacted from ${gigabytes(bytes)} to ${gigabytes(report.bytes_after)}. The old one is kept.`);
   } catch (error) {
     if (error instanceof CompactStopped) await writeAutoCompact(root, { status: 'stopped', bytes, yields: (before?.yields ?? 0) + 1, errors: before?.errors });
-    // Another process was faster; it takes care of the store.
     else if (error instanceof StoreInUse) await writeAutoCompact(root, { ...before, status: 'planned', bytes });
     else {
       const reason = (error instanceof Error ? error.message : String(error)).split('\n')[0].slice(0, 300);

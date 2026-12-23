@@ -1,14 +1,12 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, it } from 'vitest';
+import { expect, it } from 'vitest';
 import { ResearchService } from '../src/research/service.js';
 
-afterEach(() => { delete process.env.SURF_EXP_VECTOR_DOCUMENTS_ONLY; });
 const unit = (angle: number) => Array.from({ length: 384 }, (_, i) => i === 0 ? Math.cos(angle) : i === 1 ? Math.sin(angle) : 0);
 
 it('compares every document vector, leaves code out and follows index changes', async () => {
-  process.env.SURF_EXP_VECTOR_DOCUMENTS_ONLY = '1';
   const root = await mkdtemp(join(tmpdir(), 'surf-docvec-'));
   const service = new ResearchService({ enabled: true, root, endpoint: 'mem://', vectorModel: '' });
   try {

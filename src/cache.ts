@@ -87,7 +87,6 @@ export class UnifiedCache {
     await this.evictIfOverCap(namespace);
   }
 
-  // LRU eviction by mtime keeps the on-disk cache bounded.
   private async evictIfOverCap(namespace: CacheNamespace): Promise<void> {
     const dir = this.nsDir(namespace);
     let files: string[];
@@ -117,7 +116,7 @@ export class UnifiedCache {
         await unlink(join(dir, f)).catch(() => { });
         count++;
       }));
-    } catch { /* dir not exist */ }
+    } catch {}
     return count;
   }
 

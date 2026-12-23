@@ -173,7 +173,6 @@ export function selectDocumentEvidence(content: string, query: string, maxChars:
   const candidates = referencedNotes(text, map, selected.spans, query, excluded);
   if (!candidates.length) return selected;
   const render = (spans: EvidenceSpan[]): string => spans.map(span => text.slice(span.start, span.end)).join('\n\n');
-  // Preserve a requested table's selected rows before adding lexical note context.
   let spans: EvidenceSpan[] = /\btable\s+[a-z]?\d|표\s*[a-z]?\d/i.test(query) ? selected.spans : [];
   let added = false;
   for (const candidate of candidates) {

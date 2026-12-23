@@ -9,7 +9,6 @@
 export const DEFAULT_AUTH_BASE = 'https://www.orcarouter.ai';
 export const DEFAULT_API_BASE = 'https://api.orcarouter.ai';
 
-/** Fixed paths on the auth origin. */
 export const AUTH_PATHS = {
   authorize: '/auth',
   keys: '/api/v1/auth/keys',
@@ -18,7 +17,6 @@ export const AUTH_PATHS = {
   discovery: '/.well-known/openid-configuration',
 } as const;
 
-/** The relay path suffix, appended to the API origin only. */
 export const API_V1_PATH = '/v1';
 
 export interface OrcaEndpoints {
@@ -61,15 +59,10 @@ function normalizeOrigin(value: string, label: string): string {
   if (url.username || url.password) throw new Error(`${label} must not contain userinfo`);
   if (url.search || url.hash) throw new Error(`${label} must not contain a query or fragment`);
 
-  // Preserve any self-hosted path prefix, drop the trailing slash.
   const path = url.pathname.replace(/\/+$/, '');
   return `${url.origin}${path}`;
 }
 
-/**
- * Resolve both origins. `ORCA_BASE_URL` is the shared self-hosted fallback;
- * the explicit `ORCA_AUTH_BASE_URL` / `ORCA_API_BASE_URL` overrides win over it.
- */
 export function resolveEndpoints(env: OrcaEnv = process.env): OrcaEndpoints {
   const shared = env.ORCA_BASE_URL?.trim() || undefined;
   const authBase = normalizeOrigin(

@@ -91,6 +91,7 @@ For search and extraction without the database or embedding model, set `SURF_RES
 - Search through system Chrome without an API key
 - Dedicated logged-out profile; your personal Chrome profile is never read or copied
 - Multi-strategy SERP parsing with geometric verification
+- Google's AI answer with its source links, when Google shows one (`SURF_AI_ANSWER=false` turns it off)
 - Removal of sponsored results and knowledge panels
 - CAPTCHA detection and environment-specific recovery
 - Parser self-healing and context fallback

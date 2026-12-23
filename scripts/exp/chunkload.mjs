@@ -1,0 +1,6 @@
+import { ResearchService } from '../../build/research/service.js'; const [root, p] = process.argv.slice(2); if (/google-surf-mcp[\\/]research/i.test(root)) throw new Error('no');
+const s = new ResearchService({ enabled: true, root, openTimeoutMs: 300000 }); s.recoveredDirtyProjects = true; const store = s.maintenanceStore(), db = await store.open();
+const [m] = await db.query("SELECT document_id, active_chunk_set_id FROM project_document WHERE project_id = $p AND state = 'lexical_active'", { p }).collect(); const part = m.slice(0, 1000);
+let t = Date.now(); let r = await store.listMembershipChunks(part); console.log('OR list', r.length, Date.now() - t, 'ms');
+t = Date.now(); let n = 0; for (let i = 0; i < part.length; i += 200) { const page = part.slice(i, i + 200), b = {}; const q = page.map((x, k) => { b[`d${k}`] = x.document_id; b[`s${k}`] = x.active_chunk_set_id; return `SELECT id, document_id, chunk_index, text FROM chunk WHERE document_id = $d${k} AND chunk_set_id = $s${k}`; }).join(';'); const out = await db.query(q, b).collect(); n += out.reduce((a, x) => a + x.length, 0); } console.log('one statement each', n, Date.now() - t, 'ms');
+const [ids] = await db.query('SELECT VALUE id FROM chunk LIMIT 3').collect(); console.log(ids.map(String), part[0]); process.exit(0);

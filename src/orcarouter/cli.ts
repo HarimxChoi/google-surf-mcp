@@ -1,12 +1,3 @@
-// `google-surf-mcp orcarouter …` — the two credential entry points users can
-// discover from the command line, plus the model catalog both of them feed.
-//
-//   orcarouter login     Paste an existing sk-orca-… key (API-key adapter)
-//   orcarouter connect   OAuth 2.0 + PKCE (PKCE adapter); --oob for Flow B
-//   orcarouter status    Which credential is active, and its state
-//   orcarouter logout    Clear the stored PKCE credential
-//   orcarouter models    Real catalog for one capability, from the configured origin
-
 import { createInterface } from 'node:readline/promises';
 import {
   apiKeyProvider,
@@ -58,7 +49,6 @@ function prompt(question: string): Promise<string> {
   return rl.question(question).finally(() => rl.close());
 }
 
-/** Print the authorize URL so a browser that does not open can still be used. */
 function announceAuthorizeUrl(url: string): void {
   process.stdout.write(`\nOpen this URL to authorize ${APP_NAME}:\n${url}\n\n`);
 }
@@ -133,7 +123,6 @@ async function models(args: string[]): Promise<number> {
   const credential = await resolveCredential();
   const endpoints = resolveEndpoints();
   const selected = capability ?? 'chat';
-  // Each capability asks for its own catalog slice.
   const catalog = await discoverModels({ endpoints, apiKey: credential?.key, capability: selected });
   const models = filterByCapability(catalog.models, selected);
 
@@ -205,5 +194,4 @@ export async function runOrcaRouterCli(args: string[]): Promise<void> {
   }
 }
 
-// Re-exported so the MCP `health` surface and tests share one resolver.
 export { pkceProvider };

@@ -19,12 +19,9 @@ const INDEX_TABLES = new Set(['graph_search_node', 'graph_projection', 'code_sym
   'project_document', 'knowledge_job', 'retrieval_exact', 'retrieval_item', 'retrieval_vector', 'retrieval_generation', 'embedding_cache']);
 
 export interface CompactOptions {
-  // Arguments for a new Node process that calls runCompactStage on the same store.
   stageCommand: string[];
   log?: (message: string) => void;
-  // Only cleans and copies, which takes minutes; the service then indexes the projects in the background.
   quick?: boolean;
-  // Stops the run before the swap and leaves the store as it was.
   signal?: AbortSignal;
   yields?: boolean;
 }
@@ -41,7 +38,6 @@ export interface CompactReport {
   bytes_before: number;
   bytes_after: number;
   elapsed_ms: number;
-  // The old store and graphs, untouched. Delete the folder once the new store has proved itself.
   old_store: string;
   steps: Record<string, unknown>;
 }
@@ -198,13 +194,11 @@ async function copyRows(from: Surreal, to: Surreal, fast: boolean, log: (message
   const tables = Object.keys(info.tables).sort(), copied: Record<string, number> = {};
   // An empty store starts with built-in rows of its own.
   for (const table of tables) await to.query(`DELETE ${table} RETURN NONE`).collect();
-  // Built after the rows are repaired.
   await to.query(DEFERRED_INDEXES.map(([table, name]) => `REMOVE INDEX IF EXISTS ${name} ON TABLE ${table}`).join(';')).collect();
   for (const table of tables) {
     const at = performance.now(), size = LARGE_ROWS.test(table) ? 50 : 1_000;
     // The engine reads the whole rest of a table for an open range with a limit, so the ids are listed once instead.
     const ids = CODE_TABLES.has(table) ? await activeCodeRows(from, table)
-      // Written again when the graphs are built. The cache holds vectors of code texts for the most part.
       : table === 'graph_search_node' || (fast && table === 'embedding_cache') ? []
       : await rowsOf<RecordId>(from, `SELECT VALUE id FROM ${table}${fast && table === 'retrieval_vector' ? " WHERE source_family != 'code'" : ''}`);
     let next = 0;
@@ -301,7 +295,6 @@ export async function runCompactStage(options: ResearchServiceOptions, log: (mes
     log('opening the store');
     const from = await old.maintenanceStore().open(), store = service.maintenanceStore(), db = await store.open();
     store.compacted = true;
-    // Fast search needs no text or vector index in the database, so the new store has none to defer.
     const definitions = await Promise.all((store.wordsInMemory ? [] : DEFERRED_INDEXES).map(async ([table, name]): Promise<[string, string, string]> => {
       const [info] = await db.query<[{ indexes: Record<string, string> }]>(`INFO FOR TABLE ${table}`).collect();
       return [table, name, info.indexes[name]!];
@@ -311,7 +304,6 @@ export async function runCompactStage(options: ResearchServiceOptions, log: (mes
     await step('documents', 'reconnecting documents to their current version', () => relinkDocuments(db));
     const merged = await step('facts', 'merging facts that were recorded more than once', () => mergeFacts(db, work));
     await step('vectors', 'checking and relabeling old vectors', () => service.relabelStaleVectors());
-    // Projects used last are indexed first; the inbox holds everything without a project and takes longest.
     const waiting = quick ? (await store.listProjects()).filter(project => project.status !== 'forgotten')
       .sort((a, b) => Number(a.project_id === 'inbox') - Number(b.project_id === 'inbox') || (a.updated_at < b.updated_at ? 1 : -1))
       .map(project => project.project_id) : undefined;
@@ -329,7 +321,6 @@ export async function runCompactStage(options: ResearchServiceOptions, log: (mes
   }
 }
 
-// `command` starts a process that calls runCompactStage and prints the result as JSON.
 async function stageProcess(root: string, command: string[], log: (message: string) => void, signal?: AbortSignal, background = false): Promise<StageResult> {
   if (signal?.aborted) throw new CompactStopped('compact stopped before it began');
   const child = spawn(process.execPath, command, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
@@ -382,7 +373,6 @@ export async function compactStore(options: ResearchServiceOptions, compact: Com
     await requireSpace(root, total(before) / 4 + MIN_FREE_BYTES);
     for (const name of await readdir(root)) if (name.startsWith(WORK_DIRECTORY)) await removeWork(join(root, name));
     await mkdir(work);
-    // Files are only added to the archive, so both stores share it.
     await mkdir(join(root, 'archive'), { recursive: true });
     await symlink(join(root, 'archive'), join(work, 'archive'), 'junction');
     await linkGraphs(root, work);
@@ -408,12 +398,10 @@ export async function compactStore(options: ResearchServiceOptions, compact: Com
       throw error;
     }
     await rm(swapFile(root), { force: true });
-    // Only a copy of what the store holds; without it the first search of a project builds it again.
     await rm(join(root, 'search-cache'), { recursive: true, force: true }).then(() => rename(join(work, 'search-cache'), join(root, 'search-cache'))).catch(() => {});
     await removeWork(work);
     return { bytes_before: total(before), bytes_after: total(made), elapsed_ms: Math.round(performance.now() - started), old_store: old, steps };
   } catch (error) {
-    // Somebody waits for the store, and deleting the unfinished copy can take a while.
     await releaseOwner(ownership.directory, ownership.owner);
     const left = `${work}-${ownership.owner.owner_id}`;
     await rename(work, left).then(() => removeWork(left)).catch(() => {});

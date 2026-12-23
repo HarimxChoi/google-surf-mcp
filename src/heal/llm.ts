@@ -201,11 +201,6 @@ async function repairWithOrcaRouter(
   return parseRepairOutput(typeof args === 'string' ? JSON.parse(args) : args);
 }
 
-/**
- * Default repair model when SURF_LLM_MODEL is unset. The live catalog decides,
- * so the default tracks what the user's workspace can actually call instead of
- * a hardcoded example.
- */
 export async function defaultOrcaModel(
   credential?: OrcaCredential | null,
   fetchImpl?: typeof fetch,
@@ -224,8 +219,6 @@ export async function repairWithLLM(input: LLMRepairInput): Promise<LLMRepairOut
   }
   const provider = selectedProvider();
   if (provider === 'orcarouter') {
-    // One credential seam: the pasted key and the PKCE-issued key are two
-    // adapters on it and are indistinguishable from here down.
     const credential = await resolveCredential();
     if (!credential) return mockRepair(input, 'no API key');
     if (credential.needsReauth) {

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ResearchService } from '../src/research/service.js';
-import { projectMemoryTool } from '../src/research/tools.js';
+import { projectMemorySearchTool, projectMemoryTool } from '../src/research/tools.js';
 import { runParallelWithResearch, runSearchWithResearch } from '../src/research/orchestrator.js';
 import { formatToolResponse } from '../src/response.js';
 import { SearchCache } from '../src/research/searchCache.js';
@@ -31,7 +31,6 @@ describe('fast search', () => {
     expect((await titles('rolling maintenance window'))[0]).toContain('merge.ts');
     expect((await titles('tenant quota'))[0]).toContain('limits.json');
     expect((await titles('retries of the import')).join()).toContain('retry-decision');
-    // The caller's English variant finds English text for a Korean question.
     expect((await titles('가져오기 재시도 횟수 제한', ['cap on import retries'])).join()).toContain('retry-decision');
     expect((await titles('merge intervals', [], { source_families: ['document', 'graph'] })).join()).not.toContain('mergeIntervals');
   });
@@ -67,18 +66,25 @@ describe('fast search', () => {
     expect(found.bm25.map(row => row.title)).toContain('retry-decision');
     expect(found.graph.flatMap(row => row.project_ids)).toContain('q');
     expect(found.degraded_lanes).toEqual([]);
-    // Another wording reaches the stored code in both web tools; Google gets only the query.
     const args = { project_id: 'q', limit: 5, retrieval_mode: 'hybrid' as const }, live = vi.fn(async () => formatToolResponse({ results: [] }));
     const titles = (rows: unknown) => (rows as Array<{ title: string }>).map(row => row.title).join();
-    const search = async (query_variants?: string[]) => titles((await runSearchWithResearch({ ...args, query: '구간 병합', query_variants }, service, live)).structuredContent?.results);
-    expect(await search()).not.toContain('mergeIntervals');
-    expect(await search(['merge intervals'])).toContain('mergeIntervals');
-    const queries = ['구간 병합', '다른 질문'], groups = await runParallelWithResearch({ ...args, queries, query_variants: [['merge intervals'], []] }, service,
+    const search = async (query: string, query_variants?: string[]) => titles((await runSearchWithResearch({ ...args, query, query_variants }, service, live)).structuredContent?.results);
+    expect(await search('바다코끼리')).not.toContain('mergeIntervals');
+    expect(await search('바다코끼리', ['merge intervals'])).toContain('mergeIntervals');
+    expect(await search('구간을 병합하는 함수')).toContain('mergeIntervals');
+    const queries = ['바다코끼리', '다른 질문'], groups = await runParallelWithResearch({ ...args, queries, query_variants: [['merge intervals'], []] }, service,
       async () => formatToolResponse({ results: queries.map(query => ({ query, results: [] })) }));
     const [first, second] = groups.structuredContent?.results as Array<{ results: unknown }>;
     expect(titles(first.results)).toContain('mergeIntervals');
     expect(titles(second.results)).not.toContain('mergeIntervals');
-    // Live pages keep half of the places however many stored items match.
+    const hint = async (query: string, query_variants?: string[]) => ((await runSearchWithResearch({ ...args, query, query_variants }, service, live)).structuredContent?.meta as { search_hint?: string }).search_hint;
+    expect(await hint('구간 병합')).toContain('query_variants');
+    expect(await hint('구간 병합', ['merge intervals'])).toBeUndefined();
+    expect(await hint('merge café intervals')).toBeUndefined();
+    expect((groups.structuredContent?.meta as { search_hint?: string }).search_hint).toContain('query_variants');
+    const stored = async (input: Record<string, unknown>) => ((await projectMemorySearchTool({ project_id: 'q', ...input }, service)).structuredContent?.meta as { search_hint?: string }).search_hint;
+    expect(await stored({ query: '구간 병합' })).toContain('query_variants');
+    expect(await stored({ queries: [{ id: 'a', query: '구간 병합', query_variants: ['merge intervals'] }] })).toBeUndefined();
     for (let n = 0; n < 12; n++) await service.writeCatalogRecord(record(`note-${n}`, `Import retries, note ${n}.`));
     await service.waitForIdle();
     const pages = Array.from({ length: 10 }, (_, n) => ({ title: `Page ${n}`, url: `https://example.com/${n}`, description: 'import retries' }));
