@@ -61,13 +61,31 @@ describe('fast search', () => {
     await service.recordAssertion({ project_id: 'q', subject: 'importer', predicate: 'retry_limit', value: 'seven retries', source: 'explicit' });
     await service.waitForIdle();
     const combined = vi.spyOn(service, 'exportGraphProjection');
-    const code = await service.searchFamilies('p', 'where are the intervals merged', 5, ['q']);
+    const code = await service.searchStored('p', 'where are the intervals merged', [], 5, ['q']);
     expect(code.bm25[0]).toMatchObject({ project_ids: ['q'], source_family: 'code' });
-    const found = await service.searchFamilies('p', 'how many retries', 5, ['q']);
+    const found = await service.searchStored('p', 'how many retries', [], 5, ['q']);
     expect(found.bm25.map(row => row.title)).toContain('retry-decision');
     expect(found.graph.flatMap(row => row.project_ids)).toContain('q');
     expect(found.degraded_lanes).toEqual([]);
-    expect(combined).not.toHaveBeenCalled();
+    // Another wording reaches the stored code in both web tools; Google gets only the query.
+    const args = { project_id: 'q', limit: 5, retrieval_mode: 'hybrid' as const }, live = vi.fn(async () => formatToolResponse({ results: [] }));
+    const titles = (rows: unknown) => (rows as Array<{ title: string }>).map(row => row.title).join();
+    const search = async (query_variants?: string[]) => titles((await runSearchWithResearch({ ...args, query: '구간 병합', query_variants }, service, live)).structuredContent?.results);
+    expect(await search()).not.toContain('mergeIntervals');
+    expect(await search(['merge intervals'])).toContain('mergeIntervals');
+    const queries = ['구간 병합', '다른 질문'], groups = await runParallelWithResearch({ ...args, queries, query_variants: [['merge intervals'], []] }, service,
+      async () => formatToolResponse({ results: queries.map(query => ({ query, results: [] })) }));
+    const [first, second] = groups.structuredContent?.results as Array<{ results: unknown }>;
+    expect(titles(first.results)).toContain('mergeIntervals');
+    expect(titles(second.results)).not.toContain('mergeIntervals');
+    // Live pages keep half of the places however many stored items match.
+    for (let n = 0; n < 12; n++) await service.writeCatalogRecord(record(`note-${n}`, `Import retries, note ${n}.`));
+    await service.waitForIdle();
+    const pages = Array.from({ length: 10 }, (_, n) => ({ title: `Page ${n}`, url: `https://example.com/${n}`, description: 'import retries' }));
+    const mixed = await runSearchWithResearch({ ...args, project_id: 'p', limit: 10, query: 'import retries' }, service, async () => formatToolResponse({ results: pages }));
+    expect((mixed.structuredContent?.results as Array<{ url: string }>).filter(row => row.url.startsWith('https://example.com/'))).toHaveLength(5);
+    // Saving a page may refresh the graph of its own project in the background.
+    expect(combined.mock.calls.filter(([ids]) => ids.length > 1)).toEqual([]);
   });
 
   it('follows writes, replaced texts and corrected facts without a new index', async () => {

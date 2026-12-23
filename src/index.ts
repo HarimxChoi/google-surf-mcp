@@ -568,6 +568,7 @@ const ParallelSearchExtractionFields = {
 
 const SearchInput = {
   query: z.string().min(1).max(400).describe('Google search query. Use site: filters and quotes for exact match.'),
+  query_variants: z.array(z.string().min(1).max(400)).max(19).optional().describe('Other wordings of the question for the stored project knowledge that project_id adds. Google gets only query. Send up to three with every project_id: a plain English version, likely technical words or identifiers, and another wording without site: or quotes.'),
   limit: z.number().int().min(1).max(20).default(10).describe('Maximum results. Integer 1-20, default 10.'),
   ...SingleSearchExtractionFields,
   ...ProjectSearchInput,
@@ -582,6 +583,7 @@ const ScholarSearchInput = {
 const SearchParallelInput = {
   research_goal: z.string().min(1).max(400).optional().describe('Original multi-part question. Decompose it into complementary queries (one subquestion per query), preserving named entities, versions and constraints. No internal LLM or extra queries are invoked. meta.evidence reports source availability per query, not factual answerability.'),
   queries: z.array(z.string().min(1).max(400)).min(2).max(12).describe('2-12 independent live queries.'),
+  query_variants: z.array(z.array(z.string().min(1).max(400)).max(19)).max(12).optional().describe('Other wordings for the stored project knowledge that project_id adds: one list for each entry of queries, in the same order, [] for none. Google gets only queries. Up to three per query, as in search.'),
   limit: z.number().int().min(1).max(20).default(10).describe('Maximum results per query. Integer 1-20, default 10.'),
   ...ParallelSearchExtractionFields,
   ...ProjectSearchInput,
@@ -967,6 +969,7 @@ server.registerTool('search', {
     'Select extract_mode=full, not abstract, when the user asks to read originals, full text, document bodies, or code, or to compare source contents. ' +
     'Use extract separately only when the exact public URL is already known and no new discovery is required. Use general repository tools only for editing, building, testing, or full Git history. ' +
     'Providing project_id also fuses stored project evidence with live results, but never makes this a local-only search. ' +
+    'With project_id, send query_variants so that stored records and code are found by other wordings too. ' +
     'For stored project knowledge without live web discovery, use project_memory_search. ' +
     'For multi-part research, use search_parallel with research_goal and complementary subquestions. research_context.ontology_terms provides scoped definitions and host review states, not verified facts. meta.evidence reports availability and lexical overlap, never semantic proof. Read the selected evidence; use extract(query, body_handle, exclude_spans) for unresolved aspects before repeating a search. ' +
     'limit accepts integers from 1 to 20. extract_limit accepts integers from 1 to 10, defaults to 5, and limits unique extracted URLs. Final results use one bounded response budget after ranking; full captured bodies remain local. Use extract on one selected URL when longer response text is explicitly required. The response includes applied, skipped, truncated, total_chars, and a bounded remaining_urls list. ' +
@@ -982,6 +985,7 @@ server.registerTool('search', {
   annotations: { readOnlyHint: !baseDeps.config.researchEnabled, idempotentHint: false, openWorldHint: true },
 }, async (args: {
   query: string;
+  query_variants?: string[];
   limit: number;
   project_id?: string;
   include_project_ids?: string[];
@@ -1074,12 +1078,18 @@ server.registerTool('search_parallel', {
   annotations: { readOnlyHint: !baseDeps.config.researchEnabled, idempotentHint: false, openWorldHint: true },
 }, async (args: {
   queries: string[];
+  query_variants?: string[][];
   research_goal?: string;
   limit: number;
   project_id?: string;
   include_project_ids?: string[];
   memory_handle?: string;
 } & SessionMemoryArgs & SearchExtractionInput) => {
+  if (args.query_variants && args.query_variants.length !== args.queries.length) {
+    return formatToolResponse(null, {
+      code: 'INVALID_ARGUMENT', message: `query_variants needs one list per query (${args.queries.length}), got ${args.query_variants.length}`, retryable: false,
+    });
+  }
   const runLive = async (requestedLimit = args.limit) => {
     const provider = await prepareSearchProvider(baseDeps.config.searchProvider);
     if (provider.error) {

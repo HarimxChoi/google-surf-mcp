@@ -746,6 +746,8 @@ export interface ResearchSearchFilters {
 }
 
 export interface LocalSearchFamilies {
+  // The final order, when the search already merged the lists.
+  ranked?: LocalSearchHit[];
   exact: LocalSearchHit[];
   bm25: LocalSearchHit[];
   vector: LocalSearchHit[];

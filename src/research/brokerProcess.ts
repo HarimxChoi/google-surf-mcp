@@ -66,7 +66,7 @@ const coalescedReads = new Set([
   'aggregateAssertions',
   'getAssertion', 'getCatalogRecord', 'getCatalogRecords', 'readProjectEvidence', 'getEntity', 'getProject',
   'getProjectSummary', 'jobStatus', 'linkEntity', 'listProjects', 'projectContext',
-  'passiveStatus', 'probe', 'search', 'searchBatch', 'searchGrouped', 'searchFamilies',
+  'passiveStatus', 'probe', 'search', 'searchBatch', 'searchGrouped', 'searchFamilies', 'searchStored',
 ]);
 let idleTimer: ReturnType<typeof setTimeout> | undefined;
 let idleDeadline: number | undefined;
@@ -112,7 +112,7 @@ function invocationArgs(request: BrokerRequest, signal: AbortSignal): unknown[] 
   if (request.method === 'search') {
     return setSignal(4);
   }
-  if (request.method === 'searchBatch') {
+  if (request.method === 'searchBatch' || request.method === 'searchStored') {
     return setSignal(5);
   }
   if (request.method === 'searchGrouped') {

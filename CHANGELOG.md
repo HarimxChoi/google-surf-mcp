@@ -6,10 +6,11 @@
 - `SURF_RESEARCH_FAST_SEARCH` (on by default): search one or several projects from indexes in memory with a copy on disk, find code by the words of its functions, files and settings, and compare all document vectors exactly.
 - Local search over several projects ranks matches of the same kind together by score, and adds what the other projects know about the same paper, address or named entity.
 - `memory compact` cleans and rebuilds the local database in one run without touching the old copy: it drops unused rows, merges repeated facts, deletes failed and outdated jobs, indexes everything that is not indexed yet and builds graphs and search files again.
+- `query_variants` in `search` and `search_parallel`: other wordings of a question for the stored knowledge that `project_id` adds. Google gets only the query.
 - `job requeue`, and job and build state in `doctor`.
 
 ### Fixed
-- `search` and `search_parallel` with several projects no longer build the combined graph of all of them, and find code from plain questions.
+- `search` and `search_parallel` take stored knowledge from the same indexes as `project_memory_search` instead of building the combined graph of all selected projects, and find code from plain questions. Live pages and stored items now share the results equally.
 - `rebuild` and `sync` with `wait_for_completion=true` return when the files can be searched. A search before that reports the missing code in `degraded_lanes`.
 - Read each long text once in the tokenizer; the time grew with the square of the length before.
 - Finish background jobs across restarts and memory drains: publish indexes in small transactions, keep progress, limit repeated interrupted runs, and index records before long code jobs.

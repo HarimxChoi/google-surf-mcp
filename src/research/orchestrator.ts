@@ -11,6 +11,7 @@ import { ResearchService } from './service.js';
 
 interface SearchArgs {
   query: string;
+  query_variants?: string[];
   limit: number;
   project_id?: string;
   include_project_ids?: string[];
@@ -23,6 +24,7 @@ interface SearchArgs {
 
 interface ParallelArgs {
   queries: string[];
+  query_variants?: string[][];
   limit: number;
   project_id?: string;
   include_project_ids?: string[];
@@ -181,9 +183,10 @@ export async function runSearchWithResearch(
     ? service.researchSearchContext(args.project_id, [args.query]).catch(() => { warnings.add('context'); return undefined; })
     : Promise.resolve(undefined);
   const localPromise = args.project_id && args.retrieval_mode === 'hybrid'
-    ? service.searchFamilies(
+    ? service.searchStored(
       args.project_id,
       args.query,
+      args.query_variants ?? [],
       args.limit,
       args.include_project_ids,
     ).catch(() => { warnings.add('local_retrieval'); return undefined; })
@@ -286,9 +289,9 @@ export async function runParallelWithResearch(
   const contextPromise = args.project_id
     ? service.researchSearchContext(args.project_id, args.queries).catch(() => { warnings.add('context'); return undefined; })
     : Promise.resolve(undefined);
-  const loadLocal = async () => new Map(await Promise.all(args.queries.map(async (query) => [
+  const loadLocal = async () => new Map(await Promise.all(args.queries.map(async (query, index) => [
     query,
-    await service.searchFamilies(args.project_id!, query, args.limit, args.include_project_ids),
+    await service.searchStored(args.project_id!, query, args.query_variants?.[index] ?? [], args.limit, args.include_project_ids),
   ] as const)));
   const localPromise = args.project_id && args.retrieval_mode === 'hybrid'
     ? loadLocal().catch(() => { warnings.add('local_retrieval'); return new Map<string, LocalSearchFamilies>(); })

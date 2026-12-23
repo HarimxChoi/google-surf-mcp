@@ -111,6 +111,7 @@ export function localSearchResponse(
 }
 
 export function fuseLocalFamilies(families: LocalSearchFamilies, limit: number): LocalSearchHit[] {
+  if (families.ranked) return families.ranked.slice(0, limit);
   const ranked = new Map<string, { row: LocalSearchHit; score: number; order: number }>();
   let order = 0;
   for (const rows of familyRows(families)) {
@@ -172,15 +173,14 @@ export function fuseSearchResponse(
 
   live.forEach((row, index) => add(row, index + 1, 'live'));
   const families = localFamilies(local);
-  for (const rows of familyRows(families)) {
-    rows.forEach((hit, index) => add({
-      title: hit.title,
-      url: hit.url,
-      description: hit.description,
-      document_id: hit.document_id,
-      ...(includeContent ? { content: hit.content, source_map: hit.source_map } : {}),
-    }, index + 1, hit.source_family));
-  }
+  // Stored results count as one list next to the live one. A list per lane let stored items collect votes and push live pages out.
+  fuseLocalFamilies(families, limit).forEach((hit, index) => add({
+    title: hit.title,
+    url: hit.url,
+    description: hit.description,
+    document_id: hit.document_id,
+    ...(includeContent ? { content: hit.content, source_map: hit.source_map } : {}),
+  }, index + 1, hit.source_family));
 
   const localKeys = new Set(familyRows(families).flat().map((row) => key(row.url)));
   const novelLive = new Set(live.map((row) => key(row.url)).filter((id) => !localKeys.has(id)));

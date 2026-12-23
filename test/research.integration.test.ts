@@ -138,7 +138,7 @@ describe('research search integration', () => {
   it('returns live evidence with explicit memory degradation instead of a false storage receipt', async () => {
     const service = new ResearchService({ enabled: false, root: 'unused', endpoint: 'mem://' });
     vi.spyOn(service, 'researchSearchContext').mockRejectedValue(new Error('context unavailable'));
-    vi.spyOn(service, 'searchFamilies').mockRejectedValue(new Error('local timeout'));
+    vi.spyOn(service, 'searchStored').mockRejectedValue(new Error('local timeout'));
     vi.spyOn(service, 'capture').mockRejectedValue(new Error('storage unavailable'));
     vi.spyOn(service, 'prepareRepositoryResults').mockImplementation(async (_id, _mode, rows) => ({ rows, decisions: [], queued: false }));
     vi.spyOn(service, 'rerankCandidates').mockImplementation(async (_query, rows) => rows);

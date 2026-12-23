@@ -95,6 +95,15 @@ These numbers come from a copy of one real research database on one Windows work
 
 The same 80 questions give 73 of 80 when only the right project is searched.
 
+`search` and `search_parallel` with a `project_id` add stored knowledge to the live results. This table covers only that stored part, with 40 of the questions, three other wordings in `query_variants`, and no live results:
+
+| Scope | Answer in the top 10 | Median time |
+|---|---:|---:|
+| One project | 34 of 40 | 0.7 s |
+| Six projects | 32 of 40 | 2.8 to 3.1 s |
+
+The stored search runs while the live search is waiting for Google.
+
 ## Broker and durability check
 
 | Latest 100-query local soak | Result |

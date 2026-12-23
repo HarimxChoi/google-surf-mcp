@@ -294,7 +294,7 @@ try {
   const searchDescription = listed.tools.find((tool) => tool.name === 'search')
     ?.description ?? '';
   for (const phrase of [
-    'ALWAYS PERFORMS LIVE WEB SEARCH', 'project_memory_search',
+    'ALWAYS PERFORMS LIVE WEB SEARCH', 'project_memory_search', 'query_variants',
     'live web', 'exact', 'BM25', 'vector', 'code', 'graph',
     'prior searches', 'data lineage', 'versioned ontology', 'schema/entity links',
   ]) {
