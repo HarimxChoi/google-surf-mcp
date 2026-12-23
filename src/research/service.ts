@@ -5684,7 +5684,7 @@ export class ResearchService {
       return kinds.label_keys.get(`entity_type\0${kind}`) ?? kind;
     };
     const linked = new Map<string, EntityRecord>();
-    for (const [name, rows] of aliases) {
+    for (const rows of aliases.values()) {
       if (new Set(rows.map(row => row.project_id)).size < 2 || !rows.some(row => seeds.has(row.entity_id))) continue;
       ensureNotAborted(signal);
       const members = new Map<string, EntityRecord>();

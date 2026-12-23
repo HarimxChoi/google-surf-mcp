@@ -253,7 +253,7 @@ export function graphQuerySeeds(projection: GraphProjection, query: string, limi
   const terms = query.toLowerCase().split(/[^\p{L}\p{N}_-]+/u)
     .filter((term) => term.length > 1);
   if (!terms.length) return [];
-  return projection.nodes.map((node, index) => {
+  return projection.nodes.map((node) => {
     const text = `${node.label} ${node.text ?? ''} ${node.source_id ?? ''}`.toLowerCase();
     const score = terms.reduce((sum, term) => sum + (text.includes(term) ? 1 : 0), 0);
     return { node: node.node_id, score };

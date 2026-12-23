@@ -1,8 +1,6 @@
 // 3-tier cascade: stealth off → stealth on → tier3 (human or fail-fast).
 // Stealth plugin is the fallback, not the default: its patterns are detectable.
 
-import type { CaptchaError } from './search.js';
-
 export type StealthMode = 'on' | 'off';
 
 export interface CascadeState {

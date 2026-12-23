@@ -391,7 +391,7 @@ export class NativeChromeBrowser implements NativeBrowserHandle {
     lane: number,
     read: (page: Page) => Promise<T>,
   ): Promise<T> {
-    const { session, created } = await this.ensureSession(targetUrl, hostname);
+    const { session, created } = await this.ensureSession();
     let page: Page | undefined;
     try {
       page = await this.pageForLane(session, lane);
@@ -463,10 +463,7 @@ export class NativeChromeBrowser implements NativeBrowserHandle {
     await this.setWindowState(pid, 0);
   }
 
-  private async ensureSession(
-    targetUrl: string,
-    hostname: string,
-  ): Promise<{ session: NativeSession; created: boolean }> {
+  private async ensureSession(): Promise<{ session: NativeSession; created: boolean }> {
     if (this.session && this.sessionAlive(this.session)) {
       return { session: this.session, created: false };
     }
@@ -474,7 +471,7 @@ export class NativeChromeBrowser implements NativeBrowserHandle {
       return { session: await this.sessionPromise, created: false };
     }
     if (this.session) await this.disposeSession(this.session);
-    const pending = this.startSession(targetUrl, hostname);
+    const pending = this.startSession();
     this.sessionPromise = pending;
     try {
       const session = await pending;
@@ -485,7 +482,7 @@ export class NativeChromeBrowser implements NativeBrowserHandle {
     }
   }
 
-  private async startSession(targetUrl: string, hostname: string): Promise<NativeSession> {
+  private async startSession(): Promise<NativeSession> {
     await mkdir(this.profileDir, { recursive: true });
     killZombieChromium(this.profileDir);
     await clearProfileLocks(this.profileDir);

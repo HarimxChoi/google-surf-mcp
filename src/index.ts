@@ -50,7 +50,6 @@ import {
 
 const NAME = PKG_NAME;
 const REQUEST_TIMEOUT_MS = 30_000;
-const EXTRACT_BATCH_TIMEOUT_MS = 60_000;
 const POOL_SIZE = 2;
 const POOL_FALLBACK_THRESHOLD = 3;
 

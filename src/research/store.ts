@@ -2046,7 +2046,6 @@ export class ResearchStore {
       for (let index = 0; index < stale.length; index += 1_000) {
         await db.query('DELETE $ids', { ids: stale.slice(index, index + 1_000) }).collect();
       }
-      this.lastSearchRowWrites = { written: pending.length, deleted: stale.length, total: rows.length };
     }
     for (let index = 0; index < pending.length; index += 1_000) {
       await db.insert(new Table('graph_search_node'), pending.slice(index, index + 1_000));
@@ -2075,11 +2074,7 @@ export class ResearchStore {
     return sources;
   }
 
-  lastSearchRowWrites?: { written: number; deleted: number; total: number };
-
   private async readGraphPayload(
-    db: Surreal,
-    projectionId: string,
     record: Record<string, unknown>,
   ): Promise<GraphArtifact> {
     let compressed: Buffer;
@@ -2105,7 +2100,7 @@ export class ResearchStore {
     const projectionId = new RecordId('graph_projection', projection.projection_id);
     const existing = await db.select<Record<string, unknown>>(projectionId);
     const reusable = existing
-      ? await this.readGraphPayload(db, projection.projection_id, existing).then(
+      ? await this.readGraphPayload(existing).then(
         () => true,
         () => false,
       )
@@ -2191,7 +2186,7 @@ export class ResearchStore {
       new RecordId('graph_projection', projectionId),
     );
     if (!value || (requireActive && value.status !== 'active')) return undefined;
-    return await this.readGraphPayload(db, projectionId, value);
+    return await this.readGraphPayload(value);
   }
 
   async validateGraphArtifact(projectionId: string, requireActive = true): Promise<boolean> {
@@ -2205,7 +2200,7 @@ export class ResearchStore {
         const payload = await readFile(resolve(this.root, 'graphs', value.payload_file));
         return createHash('sha256').update(payload).digest('hex') === value.payload_sha256;
       }
-      await this.readGraphPayload(db, projectionId, value);
+      await this.readGraphPayload(value);
       return true;
     } catch {
       return false;
@@ -2519,23 +2514,6 @@ export class ResearchStore {
     this.searchIndexes.documentTextChanged(String(data.project_id));
   }
 
-  async replaceDocumentChunks(
-    documentId: string,
-    chunkSetId: string,
-    chunks: Array<Record<string, unknown> & { chunk_id: string }>,
-  ): Promise<void> {
-    const db = await this.open();
-    for (const chunk of chunks) {
-      const { chunk_id, ...data } = chunk;
-      await db.upsert(new RecordId('chunk', chunk_id)).content(data);
-    }
-    await db.query(
-      `DELETE chunk WHERE document_id = $document_id
-       AND (chunk_set_id = NONE OR chunk_set_id != $chunk_set_id)`,
-      { document_id: documentId, chunk_set_id: chunkSetId },
-    );
-  }
-
   async stageDocumentChunks(
     chunks: Array<Record<string, unknown> & { chunk_id: string }>,
   ): Promise<void> {
@@ -2646,15 +2624,6 @@ export class ResearchStore {
       { project_id: item.project_id, item_id: item.item_id },
     ).collect();
     await db.insert(new Table('retrieval_vector'), [this.vectorRow(item, embeddingModel, embedding)]);
-  }
-
-  async removeRetrievalItem(projectId: string, itemId: string): Promise<void> {
-    const db = await this.open();
-    await db.query(
-      `DELETE retrieval_exact WHERE project_id = $project_id AND item_id = $item_id;
-       DELETE retrieval_vector WHERE project_id = $project_id AND item_id = $item_id;`,
-      { project_id: projectId, item_id: itemId },
-    ).collect();
   }
 
   async listRetrievalItemStates(
@@ -2888,43 +2857,6 @@ export class ResearchStore {
       counts,
       published_at: new Date().toISOString(),
     });
-  }
-
-  async replaceExactItems(
-    projectId: string,
-    sourceFamily: 'document' | 'code',
-    items: RetrievalIndexItem[],
-  ): Promise<void> {
-    const db = await this.open();
-    await db.query(
-      'DELETE retrieval_exact WHERE project_id = $project_id AND source_family = $source_family',
-      { project_id: projectId, source_family: sourceFamily },
-    ).collect();
-    const exact = items.flatMap((item) => this.exactRows(item));
-    for (let index = 0; index < exact.length; index += 250) {
-      await db.insert(new Table('retrieval_exact'), exact.slice(index, index + 250));
-    }
-  }
-
-  async replaceVectorItems(
-    projectId: string,
-    sourceFamily: 'document' | 'code',
-    items: RetrievalIndexItem[],
-    embeddingModel: string,
-    embeddings: number[][],
-  ): Promise<void> {
-    if (items.length !== embeddings.length) throw new Error('retrieval item/vector count mismatch');
-    const db = await this.open();
-    await db.query(
-      'DELETE retrieval_vector WHERE project_id = $project_id AND source_family = $source_family',
-      { project_id: projectId, source_family: sourceFamily },
-    ).collect();
-    for (let index = 0; index < items.length; index += 100) {
-      const rows = items.slice(index, index + 100).map((item, offset) => (
-        this.vectorRow(item, embeddingModel, embeddings[index + offset])
-      ));
-      await db.insert(new Table('retrieval_vector'), rows);
-    }
   }
 
   async cachedEmbeddings(cacheKeys: string[]): Promise<Map<string, number[]>> {
@@ -4277,10 +4209,6 @@ export class ResearchStore {
       words.map(forms => Math.max(...forms.map(form => sourceRows.get(form)?.length ?? 0))), 50);
     const sources = await this.searchProjectSources(projectId, snapshotId, '', limit, async () => ranks, scope);
     return { documents, sources };
-  }
-
-  async searchProject(projectId: string, query: string, limit: number): Promise<LocalSearchHit[]> {
-    return await this.searchProjectBm25(projectId, query, limit);
   }
 
   async counts(projectId: string): Promise<{
