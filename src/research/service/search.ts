@@ -9,16 +9,12 @@ import { exactTitleFirst, fuseCandidates, fuseRankedGroups, GRAPH_WORDS, preserv
 import { ServiceRerank } from './rerank.js';
 import type { ResearchQueryState, ResearchSearchBatchResult, RetrievalLane } from './types.js';
 
-// What one question searches, decided before anything runs.
 interface SearchPlan {
   projectId: string;
   otherProjectIds: string[];
   projectIds: string[];
   query: string;
-  // The question, its other wordings and names found in it: searched by exact name and by vector.
   queries: string[];
-  // The wordings that are also searched by their words. `translated` is the one in the other script,
-  // so a Korean question also meets English text by its words.
   wordTexts: string[];
   translated?: string;
   supplied: string[];
@@ -27,13 +23,10 @@ interface SearchPlan {
   candidateLimit: number;
   lanes: Set<RetrievalLane>;
   baseLanes: RetrievalLane[];
-  // The default: exact names, vectors and word lists. The word lists stand for the keyword and graph lanes.
   standard: boolean;
-  // Lists of texts that hold some of the words. Without them a text must hold all words.
   wordLists: boolean;
 }
 
-// Answers a question from stored knowledge.
 export abstract class ServiceSearch extends ServiceRerank {
   queryStatus(requestId: string): ResearchQueryState { return this.queries.status(requestId); }
 
@@ -108,7 +101,6 @@ export abstract class ServiceSearch extends ServiceRerank {
   ): Promise<ResearchSearchBatchResult> {
     const started = performance.now(), id = requestIdValue ? cleanText(requestIdValue, 'request_id', 200) : randomUUID();
     const plan = this.planSearch(projectId, query, queryVariants, limit, otherProjectIds, filters), degraded = new Set<RetrievalLane>();
-    // The model loads while the database opens.
     if (this.options.enabled && plan.lanes.has('vector')) void this.embeddings.prepare?.();
     // Files are found once their function texts are written, some time after they were indexed or after an update of this package.
     // Until then the answer says that code is missing.
@@ -196,7 +188,6 @@ export abstract class ServiceSearch extends ServiceRerank {
     return { groups, queryVector: vectors[0] };
   }
 
-  // Related records by the links between them, starting from what the other lanes found. Only when the graph lane is searched by itself.
   private async searchGraphLane(run: QueryRun, plan: SearchPlan, bounded: LocalSearchHit[], base: LocalSearchHit[]): Promise<{ hits: LocalSearchHit[]; projects: ProjectRecord[] }> {
     const { query, queries, filters, candidateLimit } = plan, found = { hits: [] as LocalSearchHit[], projects: [] as ProjectRecord[] };
     if (!plan.lanes.has('graph')) return found;
@@ -218,7 +209,6 @@ export abstract class ServiceSearch extends ServiceRerank {
     return found;
   }
 
-  // At most four projects: those the other lanes found something in, else those whose graph or memory knows the words, and projects linked to them.
   private async graphLaneProjects({ projectIds, queries, candidateLimit }: SearchPlan, base: LocalSearchHit[], signal: AbortSignal): Promise<string[]> {
     const seeded = new Set(base.flatMap(row => row.project_ids));
     if (projectIds.length === 1) seeded.add(projectIds[0]);
@@ -240,7 +230,6 @@ export abstract class ServiceSearch extends ServiceRerank {
     return [...selected, ...linked].slice(0, 4);
   }
 
-  // Texts that hold some of the words, one list per wording and kind of content, and what other projects know about the same things.
   private async searchWordLists(run: QueryRun, plan: SearchPlan, graphProjects: ProjectRecord[]): Promise<{ words: LocalSearchHit[][]; linked: LocalSearchHit[] }> {
     const { projectIds, wordTexts, candidateLimit, filters, standard } = plan, found = { words: [] as LocalSearchHit[][], linked: [] as LocalSearchHit[] };
     if (!plan.wordLists || !(standard || plan.lanes.has('bm25'))) return found;

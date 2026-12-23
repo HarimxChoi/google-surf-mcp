@@ -5,7 +5,6 @@ import { ensureNotAborted } from './common.js';
 import { type RetrievalLane } from './types.js';
 import { ServiceSources } from './sources.js';
 
-// Database reads of searches: the same read asked twice runs once, and a lane can have a time limit.
 export abstract class ServiceSearchReads extends ServiceSources {
   protected async searchRead<T>(key: unknown[], operation: () => Promise<T>, signal?: AbortSignal, coalesce = true): Promise<T> {
     ensureNotAborted(signal);

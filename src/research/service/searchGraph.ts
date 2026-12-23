@@ -14,7 +14,6 @@ import { ServiceSearchReads } from './searchReads.js';
 
 const SMALL_GRAPH_NODES = 5_000;
 
-// Finds records in project graphs, by their words and by the links between them.
 export abstract class ServiceGraphSearch extends ServiceSearchReads {
   protected async searchMaterializedGraph(
     project: ProjectRecord,
@@ -51,7 +50,6 @@ export abstract class ServiceGraphSearch extends ServiceSearchReads {
 
   private readonly graphWordIndexes = new WeakMap<GraphProjection, WordIndex>();
 
-  // Built once per graph version and dropped together with the cached graph.
   protected graphWordIndex(projection: GraphProjection): WordIndex {
     let index = this.graphWordIndexes.get(projection);
     if (!index) {
@@ -96,7 +94,6 @@ export abstract class ServiceGraphSearch extends ServiceSearchReads {
     });
   }
 
-  // Projects whose graph holds all words of a query, best match first.
   protected async graphSeedProjects(projectIds: string[], queries: string[]): Promise<Array<{ project_id: string; score: number }>> {
     const seeds: Array<{ project_id: string; score: number }> = [];
     for (const project_id of projectIds) {

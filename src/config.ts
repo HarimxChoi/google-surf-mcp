@@ -97,7 +97,6 @@ function parseTz(v: string | undefined): string {
       return 'UTC';
     }
   }
-  // Validate IANA tz at startup; fall back instead of throwing at launch time.
   try {
     new Intl.DateTimeFormat('en-US', { timeZone: v });
     return v;

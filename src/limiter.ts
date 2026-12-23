@@ -1,7 +1,3 @@
-// Soft rate limiter: caps Google-facing requests/min so an LLM tool-call burst
-// doesn't cluster into a non-human pattern. Overflow rejects (not blocks) so the
-// caller can return retry_after_ms within an MCP call timeout.
-
 export class RateLimitedError extends Error {
   constructor(public retryAfterMs: number) {
     super('internal rate limit exceeded');

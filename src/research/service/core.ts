@@ -44,7 +44,6 @@ function slug(value: string): string {
   return normalized || `project-${randomUUID().slice(0, 8)}`;
 }
 
-// State, scheduling of background work, projects and job records.
 export abstract class ServiceCore {
   protected readonly store: ResearchStore;
   private readonly planLocks = new Map<string, Promise<unknown>>();
@@ -67,7 +66,6 @@ export abstract class ServiceCore {
   protected readonly queries = new QueryStates();
   protected drainRequested = false;
   private jobHealth?: JobHealth;
-  // Scheduled index passes per project; the graph waits for them.
   protected readonly indexBacklog = new Map<string, number>();
   private activeBackgroundJobs = 0;
   protected recoveredDirtyProjects = false;
@@ -240,7 +238,6 @@ export abstract class ServiceCore {
     finally { this.activeBackgroundJobs--; }
   }
 
-  // One job at a time, saved records and pages first.
   private async runWaitingJobs(): Promise<void> {
     if (this.runningJobs) return;
     this.runningJobs = true;
@@ -254,7 +251,6 @@ export abstract class ServiceCore {
     for (let next; !this.drainRequested && (next = this.waitingJobs.urgent.shift());) await next();
   }
 
-  // `whenDraining` replaces an operation that has not started when a drain is requested.
   protected schedule(operation: () => Promise<unknown>, whenDraining: () => Promise<unknown> = async () => undefined, urgent = false): void {
     const job = new Promise<unknown>((resolve, reject) => {
       this.waitingJobs[urgent ? 'urgent' : 'bulk'].push(() => this.runScheduled(operation, whenDraining).then(resolve, reject));
@@ -314,14 +310,12 @@ export abstract class ServiceCore {
     return this.store;
   }
 
-  // Opens the database and, the first time, continues unfinished work. The top layer has it, because that work is in all layers.
   protected abstract ready(): Promise<void>;
 
   protected abstract buildSearchFiles(projectId: string): Promise<void>;
 
   private readonly outdatedSearchFiles = new Set<string>();
 
-  // Builds the search indexes of a changed project in the background, so that the next question does not wait for them.
   protected scheduleSearchFiles(projectId: string): void {
     if (!this.fast || this.outdatedSearchFiles.has(projectId)) return;
     this.outdatedSearchFiles.add(projectId);

@@ -202,7 +202,6 @@ function repositoryDecisions(payload: Record<string, unknown>): RepositoryDecisi
   });
 }
 
-// Keeps web results and knowledge that a caller hands over, and gives web searches their project context.
 export abstract class ServiceCapture extends ServiceSearch {
   async recordKnowledge(input: { project_id: string; idempotency_key: string; knowledge: KnowledgeBundle;
     query: string; limit?: number; request_id?: string; response_deadline_ms?: number }) {
@@ -320,7 +319,6 @@ export abstract class ServiceCapture extends ServiceSearch {
       ? { prior_searches, ...(ontology_terms.length ? { ontology_terms } : {}), ...(assertions.length ? { assertions } : {}) } : undefined;
   }
 
-  // The text of a page that this project already read, so that a second look needs no download.
   async storedPage(projectIdValue: string | undefined, address: string, maxAgeMs: number): Promise<StoredPage | undefined> {
     const url = canonicalUrl(address);
     if (!this.options.enabled || !url) return undefined;

@@ -18,7 +18,6 @@ describe('main points of a page', () => {
     expect(text).not.toContain('# not a heading');
     expect(truncated).toBe(true);
     expect(captured_length).toBe(page.length);
-    // Offsets point into the stored text, so that the next read can leave these parts out.
     expect(spans.map(span => page.slice(span.start, span.end)).join('\n\n')).toBe(text);
   });
 

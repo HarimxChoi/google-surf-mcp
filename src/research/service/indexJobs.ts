@@ -4,10 +4,8 @@ import type {
 
 import { ServiceIndexing } from './indexing.js';
 
-// Catalog jobs that share one index publication.
 const CATALOG_JOB_BATCH = 200;
 
-// Runs the indexing of new pages, records and files in the background, and continues it after a restart.
 export abstract class ServiceIndexJobs extends ServiceIndexing {
   protected scheduleCaptureIndex(job: KnowledgeJobRecord): void {
     if (this.scheduledJobIds.has(job.job_id)) return;

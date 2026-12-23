@@ -6,7 +6,6 @@ import { embeddingIndexKey } from '../../build/research/dense.js';
 import { ResearchService } from '../../build/research/service.js';
 import { compactStore, runCompactStage } from '../../build/research/storeCompact.js';
 
-// Deterministic 384-value vectors; `shift` stands for a different encoder.
 function provider(shift = 0) {
   const embed = text => {
     const vector = Array.from({ length: 384 }, () => 0);
@@ -29,8 +28,6 @@ const PAGES = [
   ['birch', 'Birch reports the kernel latency of the compressed matrix product.'],
 ];
 
-// A store with the faults compact repairs: an unlinked page, old vector labels, old graph rows, old code rows, a long job list,
-// a fact recorded three times, a record that was never indexed.
 async function seed(root) {
   // Seeded without fast search, so that the store holds the old database indexes.
   const service = new ResearchService({ enabled: true, root, embeddingProvider: provider(), fastSearch: false });
@@ -48,7 +45,6 @@ async function seed(root) {
     repeated.push((await service.recordAssertion({ project_id: 'trees', subject: 'Cedar', predicate: 'height', value: 40, source: 'sidecar', evidence_ids: [evidence.evidence_id] })).assertion_id);
     await new Promise(done => setTimeout(done, 5));
   }
-  // The same words with another value are another fact.
   await service.recordAssertion({ project_id: 'trees', subject: 'Cedar', predicate: 'height', value: 41, source: 'sidecar' });
   await service.writeCatalogRecord({ project_id: 'trees', kind: 'method', operation: 'create', asset_id: 'pruning', idempotency_key: 'pruning', expected_revision: 0,
     body: 'Prune the orchard in february.', fields: { title: 'pruning calendar' } });
@@ -111,7 +107,6 @@ async function check() {
   return out;
 }
 
-// Without fast search a compacted store builds the database indexes again in the background.
 async function checkDatabase() {
   const service = new ResearchService(options), store = service.maintenanceStore(), db = await store.open();
   service.recoveredDirtyProjects = true;

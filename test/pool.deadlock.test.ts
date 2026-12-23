@@ -77,7 +77,7 @@ describe('SearchPool deadlock prevention', () => {
     let acquiredOk = 0;
     for (let i = 0; i < 5; i++) {
       try { await acquire(); acquiredOk++; }
-      catch { /* waiter timeout */ }
+      catch {}
     }
     expect(acquiredOk).toBeGreaterThan(0);
     expect((pool as any).rebuildFailureCount).toBe(0);

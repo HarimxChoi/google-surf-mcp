@@ -32,7 +32,6 @@ export function enforceSearchSiteScope(response: CallToolResult): CallToolResult
           && (!path || url.pathname.startsWith(path) || path.endsWith('/') && url.pathname === path.slice(0, -1));
       } catch { return false; }
     };
-    // A hidden address is judged by the site that Google shows for it.
     const results = value.results.filter((row: { url?: string; site?: string }) => row.site && isGoogleLink(row.url ?? '')
       ? row.site === domain || row.site.endsWith(`.${domain}`) : matchesScope(row.url ?? ''));
     const removed = value.results.length - results.length;

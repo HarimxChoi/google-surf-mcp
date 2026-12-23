@@ -7,7 +7,6 @@ import { readJobSourceArchive } from '../jobSourceArchive.js';
 import { type RecordWithId, withoutId } from './common.js';
 import { KnowledgeStore } from './knowledge.js';
 
-// Background jobs and their history.
 export abstract class JobStore extends KnowledgeStore {
   async getKnowledgeJob(jobId: string): Promise<KnowledgeJobRecord | undefined> {
     const db = await this.open();
@@ -32,7 +31,6 @@ export abstract class JobStore extends KnowledgeStore {
     return withoutId(value as RecordWithId<KnowledgeJobRecord>);
   }
 
-  // Unfinished jobs, and failed ones that are due for another try.
   async listPendingKnowledgeJobs(): Promise<KnowledgeJobRecord[]> {
     const db = await this.open();
     const lists = await db.query<[KnowledgeJobRecord[], KnowledgeJobRecord[], KnowledgeJobRecord[]]>(
@@ -78,7 +76,6 @@ export abstract class JobStore extends KnowledgeStore {
         { status, project_id: projectId },
       ).collect();
       for (const row of rows) {
-        // One pass covers every queued capture of a project.
         const key = row.schema_version === 'capture-index-v1' ? `${row.project_id}\0capture`
           : `${row.project_id}\0${row.affected_source_ids.join('\0')}`;
         const prior = newest.get(key);

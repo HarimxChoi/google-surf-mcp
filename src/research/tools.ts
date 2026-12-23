@@ -829,7 +829,6 @@ export async function projectMemoryTool(
         changed_paths: input.changed_paths,
         removed_paths: input.removed_paths,
       });
-      // The files can be searched when this job has written their function texts.
       const waited = index.job_id && index.job_status !== 'done'
         ? (await service.waitForJob(projectId, index.job_id, Number.MAX_SAFE_INTEGER, 60_000)).job : undefined;
       const status = waited?.status ?? 'done';

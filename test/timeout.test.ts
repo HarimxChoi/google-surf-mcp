@@ -22,7 +22,6 @@ describe('withTimeout', () => {
       withTimeout(slowOp, 50, 'slow', cleanup),
     ).rejects.toThrow(/slow timeout after 50ms/);
 
-    // cleanup must be called synchronously after timeout fires (before throw propagates)
     expect(cleanup).toHaveBeenCalledOnce();
   });
 

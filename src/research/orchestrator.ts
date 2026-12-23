@@ -204,7 +204,6 @@ export async function runSearchWithResearch(
     : Promise.resolve(undefined);
   let live = await runLive(args.limit);
   const local = await localPromise;
-  // An unfinished code index or a timed-out lane: stored results are there, but not all of them.
   if (local?.degraded_lanes.length) warnings.add('local_retrieval_partial');
   const context = await contextPromise;
   let rounds = 1;

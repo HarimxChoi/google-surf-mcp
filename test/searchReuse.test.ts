@@ -37,7 +37,6 @@ describe('searches are made once', () => {
     const answers = (groups: Group[]) => groups.map(group => Boolean(group.ai_answer));
     expect(answers(await parallel(['a', 'b', 'c']))).toEqual([true, false, false]);
     expect(searchMany.mock.calls[0][2].aiAnswerFor).toEqual([0]);
-    // `b` is searched again, because its answer was not read before.
     expect(answers(await parallel(['a', 'b', 'c'], [1]))).toEqual([false, true, false]);
     expect(searchMany.mock.calls[1].slice(0, 1)).toEqual([['b']]);
     expect(answers(await parallel(['a', 'b', 'c'], []))).toEqual([false, false, false]);

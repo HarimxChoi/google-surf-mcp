@@ -23,7 +23,6 @@ interface UpdateTally {
 }
 const newTally = (): UpdateTally => ({ records: 0, code_projects: 0, graphs: 0, vectors_without_text_removed: 0, jobs: { finished: 0, removed: 0 }, failures: [] });
 
-// Long work: start-up recovery, updates after a new version, imports and syncs.
 export abstract class ServiceOperations extends ServiceCapture {
   protected async ready(): Promise<void> {
     if (!this.options.enabled) throw new Error('Auto Ontology is disabled (SURF_RESEARCH=false)');
@@ -64,7 +63,6 @@ export abstract class ServiceOperations extends ServiceCapture {
             this.schedule(async () => {
               const result = await this.materializeRetrievalIndex(job.project_id, family);
               if (result && result.status !== 'done') return;
-              // The index is current now, so older unfinished index jobs of this project have nothing left to do.
               for (const left of pendingJobs) {
                 if (left.project_id === job.project_id && left.kind === 'retrieval_index' && left.job_id !== result?.job_id
                   && new RegExp(`^retrieval-v\\d+-${family}-`).test(left.schema_version)) {
@@ -78,7 +76,6 @@ export abstract class ServiceOperations extends ServiceCapture {
           }
         }
         for (const project of await this.store.listProjects()) {
-          // Projects indexed before function texts existed, or cut off while writing them.
           if (this.usesFunctionTexts() && project.active_code_snapshot_id && !update.has(project.project_id)
             && project.function_cards_snapshot_id !== project.active_code_snapshot_id) this.scheduleFunctionCards(project.project_id);
           if (project.code_prune_pending && project.active_code_snapshot_id) {
@@ -116,7 +113,6 @@ export abstract class ServiceOperations extends ServiceCapture {
     return usable;
   }
 
-  // Puts stopped record and capture index jobs back in the queue, for example after a bulk cancel.
   async requeueJobs(input: { statuses?: Array<'cancelled' | 'failed'>; project_id?: string; dry_run?: boolean } = {}): Promise<{
     matched: number; requeued: number; projects: Record<string, number>;
   }> {
@@ -134,11 +130,8 @@ export abstract class ServiceOperations extends ServiceCapture {
     return { matched: jobs.length, requeued: jobs.length, projects };
   }
 
-  // Compact only: brings every index up to date in one pass, instead of job by job after the next start. A project that
-  // fails keeps its jobs, and the next start continues them.
   async finishIndexes(log: (message: string) => void = () => {}): Promise<Record<string, unknown>> {
     await this.store.open();
-    // Nothing is resumed here: this pass does the same work.
     this.recoveredDirtyProjects = true;
     this.state = 'ready';
     await this.store.cancelForgottenJobs();
@@ -153,13 +146,11 @@ export abstract class ServiceOperations extends ServiceCapture {
     return { ...tally, old_graphs_removed: await this.store.dropOldGraphs() };
   }
 
-  // Projects that a quick compact run left to be indexed.
   private pendingUpdate(): Set<string> {
     const marker = this.store.embedded && this.options.root ? readCompactMarker(this.options.root) : undefined;
     return new Set(marker?.update_pending ? marker.waiting ?? [] : []);
   }
 
-  // One project per background job, so that new records and pages are indexed in between.
   private scheduleUpdate(projectIds: string[]): void {
     const root = this.options.root, save = (change: (marker: CompactMarker) => Partial<CompactMarker>) => {
       const marker = readCompactMarker(root)!;
@@ -169,10 +160,8 @@ export abstract class ServiceOperations extends ServiceCapture {
       const tries = (readCompactMarker(root)?.tries?.[id] ?? 0) + 1;
       save(marker => ({ tries: { ...marker.tries, [id]: tries } }));
       const project = await this.store.getProject(id);
-      // A project that never comes through keeps its jobs for `job requeue`.
       if (project && project.status !== 'forgotten' && tries <= MAX_STALLED_ATTEMPTS) await this.finishProject(project, newTally());
       if (!this.drainRequested) save(marker => ({ waiting: marker.waiting?.filter(other => other !== id) }));
-      // A planned stop is not a failed try.
       else save(marker => ({ tries: { ...marker.tries, [id]: tries - 1 } }));
     });
     if (projectIds.length) this.schedule(async () => {
@@ -226,7 +215,6 @@ export abstract class ServiceOperations extends ServiceCapture {
     if (Date.now() - started > 5_000) log(`  ${id.slice(0, 40)}: ${times.join(', ')}`);
   }
 
-  // Runs every fast search once, which writes the indexes of larger projects to disk.
   protected async buildSearchFiles(projectId: string): Promise<void> {
     const model = embeddingIndexKey(this.embeddings);
     await this.store.searchDocumentWords(projectId, [['index']], 1);

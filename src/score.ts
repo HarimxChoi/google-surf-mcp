@@ -90,7 +90,6 @@ export function scoreResult(
   if (classification === 'sponsored') overall *= 0.2;
   if (classification === 'knowledge_panel') overall *= 0.6;
   if (classification === 'related') overall *= 0.5;
-  // Only boost organic when geometric verification confirms it.
   if (classification === 'organic' && geometric !== undefined) {
     overall = Math.min(1, overall * 1.1);
   }

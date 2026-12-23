@@ -17,7 +17,6 @@ export interface TelemetryEvent {
 }
 
 export interface TelemetryOptions {
-  // Injected for deterministic tests (date rotation, rolling windows).
   now?: () => Date;
   // Hard cap on a single jsonl line to stay within POSIX atomic-append guarantees.
   maxLineBytes?: number;
@@ -25,7 +24,6 @@ export interface TelemetryOptions {
 
 export interface QueryFilter {
   type?: TelemetryEventType;
-  // Rolling window: events whose ts is within (now - sinceDays*86400_000, now].
   sinceDays?: number;
 }
 
@@ -66,12 +64,9 @@ export class Telemetry {
     try {
       line = JSON.stringify(event);
     } catch {
-      // Circular references or non-serializable values land here.
       return;
     }
 
-    // Stay within POSIX atomic-write bounds so concurrent writers don't
-    // interleave a partial line.
     if (Buffer.byteLength(line, 'utf8') > this.maxLineBytes) {
       const truncated: TelemetryEvent = {
         ts: event.ts,
@@ -174,7 +169,6 @@ export class Telemetry {
   }
 
   private filePath(iso: string): string {
-    // UTC day boundary, derived from the timestamp on the event itself.
     return join(this.root, `${iso.slice(0, 10)}.jsonl`);
   }
 
@@ -217,7 +211,6 @@ export class Telemetry {
           out.push(obj as TelemetryEvent);
         }
       } catch {
-        // Skip corrupted line; do not let one bad record poison the query.
         console.error(`[telemetry] skipping corrupted line in ${path}`);
       }
     }

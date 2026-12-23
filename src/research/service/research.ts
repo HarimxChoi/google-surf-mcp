@@ -74,7 +74,6 @@ function artifactReferences(values: string[] = []): ArtifactReference[] {
   }));
 }
 
-// Plans, experiments, decisions and memory sessions.
 export abstract class ServiceResearch extends ServiceKnowledge {
   async createPlan(input: PlanInput, revise: boolean): Promise<PlanRevisionRecord> {
     const projectId = cleanProjectId(input.project_id);

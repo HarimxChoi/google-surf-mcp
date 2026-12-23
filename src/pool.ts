@@ -76,7 +76,6 @@ export class SearchPool {
       .map((r) => r.value);
     const failed = settled.filter((r) => r.status === 'rejected') as PromiseRejectedResult[];
     if (failed.length > 0) {
-      // partial failure: close successful chrome to avoid leaks, then throw
       await Promise.all(ok.map((w) => w.ctx.close().catch(() => {})));
       const reason = failed[0].reason;
       throw new Error(`pool warm failed: ${reason instanceof Error ? reason.message : String(reason)}`);
@@ -157,7 +156,6 @@ export class SearchPool {
         `pool: rebuild failure limit (${SearchPool.MAX_REBUILD_FAILURES}) reached, all workers may be dead`,
       );
     }
-    // try size+1 times to find a live free worker, rebuild dead ones inline
     let attempts = 0;
     while (attempts++ < this.size + 1) {
       const free = this.workers.find((w) => !w.busy);
@@ -169,7 +167,7 @@ export class SearchPool {
         const fresh = await this.rebuildWorker(idx);
         fresh.busy = true;
         this.workers[idx] = fresh;
-        this.rebuildFailureCount = 0; // success → reset
+        this.rebuildFailureCount = 0;
         return fresh;
       } catch {
         free.busy = false;
@@ -177,13 +175,11 @@ export class SearchPool {
         if (this.rebuildFailureCount >= SearchPool.MAX_REBUILD_FAILURES) {
           throw new Error('pool: rebuild failure limit reached during acquire');
         }
-        // dead and unrebuildable, try next free worker
       }
     }
     return new Promise<Worker>((resolve, reject) => {
       let timeoutHandle: ReturnType<typeof setTimeout> | null = setTimeout(() => {
         timeoutHandle = null;
-        // remove from waiters array
         const idx = this.waiters.findIndex(w => w.reject === wrappedReject);
         if (idx >= 0) this.waiters.splice(idx, 1);
         reject(new Error(`pool: waiter timeout after ${SearchPool.WAITER_TIMEOUT_MS}ms`));
@@ -215,7 +211,6 @@ export class SearchPool {
       next.resolve(w);
       return;
     }
-    // dead worker, rebuild before handing off
     const idx = this.workers.indexOf(w);
     this.rebuildWorker(idx)
       .then((fresh) => {

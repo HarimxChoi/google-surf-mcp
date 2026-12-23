@@ -4,7 +4,6 @@ import type { IntentRevisionRecord, MemorySessionRecord, ProjectRecord, SearchEv
 import { type RecordWithId, withoutId } from './common.js';
 import { StoreBase } from './base.js';
 
-// Projects, memory sessions, intents and search events.
 export abstract class ProjectStore extends StoreBase {
   async getProject(projectId: string): Promise<ProjectRecord | undefined> {
     const db = await this.open();

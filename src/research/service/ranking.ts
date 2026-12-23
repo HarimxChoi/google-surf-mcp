@@ -7,7 +7,6 @@ export const WORD_LISTS = 4, GRAPH_WORDS = 2, FUNCTION_WORDS = 3;
 const VECTOR_LANE = 2;
 
 export interface SearchParts {
-  // For every wording its lists by exact name, all words, vector and graph.
   groups: LocalSearchHit[][][];
   graph: LocalSearchHit[];
   words: LocalSearchHit[][];
@@ -59,13 +58,11 @@ export function fuseRankedGroups(
     }));
 }
 
-// For lists whose scores mean the same: cosine similarity, or word scores of the same kind of text.
 export function byScore(groups: LocalSearchHit[][], limit: number): LocalSearchHit[] {
   return groups.length === 1 ? groups[0].slice(0, limit)
     : groups.flat().sort((left, right) => (right.score ?? 0) - (left.score ?? 0)).slice(0, limit);
 }
 
-// Weighted reciprocal rank fusion that joins the same item found under its document, record or page address.
 function fuseWeighted(groups: Array<{ rows: LocalSearchHit[]; weight: number }>, limit: number, k = 10): LocalSearchHit[] {
   type Entry = { row: LocalSearchHit; score: number; order: number };
   const entries: Entry[] = [], owner = new Map<string, Entry>();
@@ -112,7 +109,6 @@ export function preserveBoundedCandidates(
   return selected;
 }
 
-// One ranking from the lists of all wordings and lanes. The question itself and its translation count most.
 export function fuseCandidates(
   plan: { query: string; queries: string[]; supplied: string[]; translated?: string; wordTexts: string[]; wordLists: boolean; limit: number; candidateLimit: number; filters?: ResearchSearchFilters },
   { groups, graph, words, linked }: SearchParts, fast: boolean,

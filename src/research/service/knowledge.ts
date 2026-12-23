@@ -38,7 +38,6 @@ function cleanAssertionTarget(input: { object?: string; value?: AssertionValue }
     : { value: input.value };
 }
 
-// Ontology terms, entities, evidence and assertions.
 export abstract class ServiceKnowledge extends ServiceProjects {
   async previewForgetAssertion(
     projectIdValue: string,

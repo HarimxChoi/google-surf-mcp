@@ -3,7 +3,6 @@ import { cosineSimilarity, embeddingIndexKey, validateEmbeddingBatch } from '../
 import { ensureNotAborted, stableJson } from './common.js';
 import { ServiceLaneSearch } from './searchLanes.js';
 
-// Puts the best candidates in order by comparing their texts with the question.
 export abstract class ServiceRerank extends ServiceLaneSearch {
   private async embedRerankPassages(texts: string[]): Promise<number[][]> {
     if (!texts.length) return [];

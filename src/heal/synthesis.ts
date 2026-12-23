@@ -88,7 +88,7 @@ export function extractCandidatesInBrowser(args: { topN: number }): CandidateEle
         try {
           const url = new URL((a as HTMLAnchorElement).href);
           if (!url.hostname.includes('google.com')) break;
-        } catch { /* */ }
+        } catch {}
       }
       block = block.parentElement;
       depth++;

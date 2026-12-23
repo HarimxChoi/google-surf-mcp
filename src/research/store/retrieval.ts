@@ -13,7 +13,6 @@ function vectorId(projectId: string, itemId: string): RecordId {
 
 interface UpsertRow { id: RecordId; data: Record<string, unknown> }
 
-// Splits rows by count and by a second weight, so one long item cannot make a transaction unbounded.
 function* boundedBatches<T>(rows: T[], maxRows: number, weigh: (row: T) => number, maxWeight: number): Generator<T[]> {
   let batch: T[] = [], weight = 0;
   for (const row of rows) {
@@ -25,7 +24,6 @@ function* boundedBatches<T>(rows: T[], maxRows: number, weigh: (row: T) => numbe
   if (batch.length) yield batch;
 }
 
-// What search reads: text pieces, exact names and vectors, published one generation at a time.
 export abstract class RetrievalStore extends GraphStore {
   async stageDocumentChunks(
     chunks: Array<Record<string, unknown> & { chunk_id: string }>,
@@ -37,7 +35,6 @@ export abstract class RetrievalStore extends GraphStore {
     }
   }
 
-  // The text version and record revision that search currently uses for a catalog document.
   async indexedCatalogVersion(projectId: string, documentId: string): Promise<{ chunk_set_id?: string; revision_id?: string } | undefined> {
     const db = await this.open();
     const [membership, document] = await Promise.all([
@@ -220,7 +217,6 @@ export abstract class RetrievalStore extends GraphStore {
     const itemRowId = (itemId: string) => catalogRecordId('retrieval_item', `${projectId}\0${itemId}`);
     const embeddingHash = (embedding: number[]) => createHash('sha256')
       .update(Buffer.from(new Float32Array(embedding).buffer)).digest('hex');
-    // Items whose text is unchanged but whose stored vector is missing or belongs to another model.
     const vectorOnly = vectorUpdates.filter(({ item }) => !changed.has(item.item_id));
     const total = plan.changed_items.length + vectorOnly.length + plan.removed_items.length + pruneVectorItemIds.length;
     let done = 0;
@@ -321,7 +317,6 @@ export abstract class RetrievalStore extends GraphStore {
     return true;
   }
 
-  // Stored vectors of these items whose text is still the same.
   async storedVectors(projectId: string, embeddingModel: string, items: RetrievalIndexItem[]): Promise<Map<string, number[]>> {
     const db = await this.open(), hashes = new Map(items.map((item) => [item.item_id, item.content_hash])), found = new Map<string, number[]>();
     for (let index = 0; index < items.length; index += 500) {
@@ -334,7 +329,6 @@ export abstract class RetrievalStore extends GraphStore {
     return found;
   }
 
-  // Compact only: vectors of documents that are not in the index any more.
   async dropLostVectors(projectId: string): Promise<number> {
     const known = new Set((await this.listRetrievalItemStates(projectId, 'document')).map((row) => row.item_id));
     const lost = (await this.listVectorItemIds(projectId, 'document')).filter((id) => !known.has(id)), db = await this.open();

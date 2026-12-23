@@ -1,4 +1,3 @@
-// Decides when the service compacts a large local store by itself, and tells the user about it.
 import { readFileSync } from 'node:fs';
 import { readdir, rename, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -6,14 +5,11 @@ import { osNotify } from '../notify.js';
 import { isCompacted } from './compactMarker.js';
 
 export const AUTO_COMPACT_IDLE_MS = 5 * 60_000;
-// After this many runs that made room for a request, the next one finishes.
 const MAX_YIELDS = 3;
 const DAY = 24 * 60 * 60_000;
-// A failed run is tried again after 1, 4 and then every 7 days, until one has finished.
 const retryDays = (errors = 1): number => Math.min(7, Math.max(1, errors) ** 2);
 
 export interface AutoCompactState {
-  // `new`: the store was made by a version that needs no run.
   status: 'new' | 'planned' | 'running' | 'stopped' | 'blocked' | 'done';
   at: string;
   bytes?: number;
@@ -50,8 +46,6 @@ export function desktopNotice(body: string): void {
   if (process.env.SURF_CLOUD_MODE !== 'true' && !process.env.CI) void osNotify('google-surf-mcp', body);
 }
 
-// The size of a store that is due, or undefined. The first time, the user is told in advance.
-// The run stays planned until one has finished. After that the store is the user's to manage, also when the old copy is put back.
 export async function autoCompactDue(config: AutoCompactConfig): Promise<number | undefined> {
   if (config.autoCompact === false || config.fastSearch === false || config.endpoint || isCompacted(config.root)) return undefined;
   const bytes = await storeBytes(config.root), state = readAutoCompact(config.root);
@@ -71,7 +65,6 @@ export const mayYield = (state: AutoCompactState | undefined): boolean => state?
 
 const shown = new Set<string>();
 
-// One sentence for a tool answer, once per process and state.
 export function autoCompactNotice(root: string): string | undefined {
   const state = readAutoCompact(root);
   if (!state || state.status === 'new' || (state.status !== 'done' && isCompacted(root)) || (state.status === 'done' && Date.now() - Date.parse(state.at) > 7 * DAY)) return undefined;

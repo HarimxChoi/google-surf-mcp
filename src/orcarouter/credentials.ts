@@ -1,11 +1,3 @@
-// The credential seam.
-//
-// Both ways of getting an OrcaRouter credential — pasting an `sk-orca-…` key
-// and the OAuth 2.0 + PKCE connect flow — are adapters on the same tiny
-// interface and both yield the same `OrcaCredential`. The repair provider, the
-// model catalog and every tool call consume the credential and never care which
-// adapter produced it, so no auth logic is duplicated downstream.
-
 import {
   createHash,
   randomBytes,
@@ -22,14 +14,12 @@ export interface OrcaCredential {
   /** The bearer token. Never log, never serialize. */
   key: string;
   source: OrcaCredentialSource;
-  /** Scope actually granted by the exchange response, when known. */
   scope: string;
   /**
    * Stable fingerprint of this exact credential generation. A late failure
    * from an old generation must not be attributed to a newly stored one.
    */
   generation: string;
-  /** Owning OrcaRouter account, when the flow reported one. */
   accountId?: string;
 }
 
@@ -43,7 +33,6 @@ export interface StoredCredential {
   scope: string;
   userId?: string;
   issuedAt: string;
-  /** Which entry point wrote it: a pasted key or a PKCE connect. */
   source: OrcaCredentialSource;
 }
 
@@ -65,7 +54,6 @@ function reauthFile(env: Record<string, string | undefined> = process.env): stri
   return join(dirname(credentialFile(env)), 'reauth.json');
 }
 
-/** Fingerprint of a credential generation. One-way; safe to log. */
 export function credentialGeneration(key: string): string {
   return createHash('sha256').update(key).digest('hex').slice(0, 16);
 }
@@ -81,7 +69,6 @@ export function redactKey(key: string): string {
   return `orca-key#${credentialGeneration(trimmed)}`;
 }
 
-/** Replace every known secret in a string destined for a log, error, or UI. */
 export function redactSecrets(text: string, secrets: Array<string | undefined>): string {
   let out = text;
   for (const secret of secrets) {
@@ -92,11 +79,6 @@ export function redactSecrets(text: string, secrets: Array<string | undefined>):
   return out;
 }
 
-/**
- * Lightweight format check only. An `sk-orca-` prefix is not proof that a
- * credential is valid, and there is no non-billing validation endpoint, so
- * validity stays unknown until the first real request.
- */
 export function looksLikeOrcaKey(value: string): boolean {
   return /^sk-orca-[A-Za-z0-9_-]{8,}$/.test(value.trim());
 }
@@ -140,12 +122,10 @@ export function loadStoredCredential(
   return stored;
 }
 
-/** Path shown in CLI output so users know where the secret lives. */
 export function credentialsPathHint(env: Record<string, string | undefined> = process.env): string {
   return credentialFile(env);
 }
 
-/** Persist an explicitly entered key so it survives a restart. */
 export function saveApiKeyCredential(
   key: string,
   scope: string,
@@ -157,7 +137,6 @@ export function saveApiKeyCredential(
   return stored;
 }
 
-/** Persist a PKCE-issued key so a second launch reuses it instead of re-authorizing. */
 export function savePkceCredential(
   key: string,
   scope: string,
@@ -181,7 +160,6 @@ export function clearStoredCredential(env: Record<string, string | undefined> = 
   if (existsSync(reauth)) rmSync(reauth, { force: true });
 }
 
-/** Terminal reauthentication state for one exact credential generation. */
 export function readReauthState(
   env: Record<string, string | undefined> = process.env,
 ): ReauthState | null {
@@ -224,7 +202,6 @@ export function isCredentialStale(generation: string, env: Record<string, string
   return state?.generation === generation;
 }
 
-/** True when the resolved credential has been marked for reauthentication. */
 export function needsReauth(
   credential: OrcaCredential,
   env: Record<string, string | undefined> = process.env,
@@ -232,11 +209,6 @@ export function needsReauth(
   return isCredentialStale(credential.generation, env);
 }
 
-/**
- * Adapter 1 — a key the user pasted into the project's existing environment
- * configuration (`ORCAROUTER_API_KEY`, with `ORCA_KEY` as the documented
- * alias). An explicitly configured key always wins over a stored one.
- */
 export function apiKeyProvider(env: OrcaEnv = process.env): OrcaCredentialProvider {
   return {
     source: 'api-key',
@@ -248,7 +220,6 @@ export function apiKeyProvider(env: OrcaEnv = process.env): OrcaCredentialProvid
           source: 'api-key',
           scope: env.ORCA_SCOPE?.trim() || 'api',
           generation: credentialGeneration(configured),
-          // Same key set as the PKCE adapter so consumers see one shape.
           accountId: env.ORCA_ACCOUNT_ID?.trim() || undefined,
         };
       }
@@ -269,11 +240,6 @@ export function apiKeyProvider(env: OrcaEnv = process.env): OrcaCredentialProvid
 
 type OrcaEnv = Record<string, string | undefined>;
 
-/**
- * Adapter 2 — a key issued by the PKCE connect flow and persisted under the
- * project's profile directory. Reused until the user revokes it; there is no
- * refresh grant for a durable key grant, so nothing here ever renews it.
- */
 export function pkceProvider(env: OrcaEnv = process.env): OrcaCredentialProvider {
   return {
     source: 'pkce',
@@ -295,10 +261,6 @@ export interface ResolvedCredential extends OrcaCredential {
   needsReauth: boolean;
 }
 
-/**
- * Resolve the active credential. Both adapters produce the same shape; callers
- * downstream cannot tell them apart.
- */
 export async function resolveCredential(
   env: OrcaEnv = process.env,
 ): Promise<ResolvedCredential | null> {
@@ -310,7 +272,6 @@ export async function resolveCredential(
   return null;
 }
 
-/** Fresh opaque random string suitable for a PKCE verifier or a state value. */
 export function randomUrlSafe(bytes = 32): string {
   return randomBytes(bytes).toString('base64url');
 }

@@ -63,7 +63,6 @@ describe('Google AI answer', () => {
     const answer = await completeAiAnswer({ text: 'A. [1] B. [2] C. [3] D. [4]', links: ['wiki', 'one', 'two', 'three'].map(name => ({ title: name, url: link(name) })) },
       links, [{ title: 'two', url: 'https://two.example/', description: '' }]);
     expect(answer?.sources.map(source => source.url)).toEqual(['https://wiki.example/', link('one'), 'https://two.example/', link('three')]);
-    // The first refusal ends the questions.
     expect(asked).toEqual([link('wiki'), link('one')]);
   });
 

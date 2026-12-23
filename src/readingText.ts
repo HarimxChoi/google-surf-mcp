@@ -1,7 +1,6 @@
 // A shorter form of a stored text for reading: only parts are left out, so every place in it leads back to the stored text.
 export interface ReadingText {
   text: string;
-  // Place of a span of the reading text in the stored text, and the other way round.
   toStored(span: { start: number; end: number }): { start: number; end: number };
   toReading(position: number): number;
 }
@@ -44,7 +43,6 @@ function targetEnd(text: string, start: number): number {
   return -1;
 }
 
-// Addresses of links and whole pictures take much of a web page and say little. Code stays as it is.
 export function withoutLinkTargets(stored: string): ReadingText {
   const cuts: Range[] = [];
   let open: Array<{ at: number; picture: boolean; words: boolean }> = [], fence = false;
@@ -65,7 +63,6 @@ export function withoutLinkTargets(stored: string): ReadingText {
     const end = targetEnd(stored, at + 2);
     if (end < 0) continue;
     if (link.picture) { cuts.push([link.at - 1, end + 1]); if (open.length) open.at(-1)!.words = false; }
-    // A mark such as [#](#part) or a linked picture leaves nothing to read.
     else if (!link.words) cuts.push([link.at, end + 1]);
     else cuts.push([link.at, link.at + 1], [at, end + 1]);
     at = end;
@@ -73,7 +70,6 @@ export function withoutLinkTargets(stored: string): ReadingText {
   return leaveOut(stored, cuts);
 }
 
-// Text of a PDF keeps the spaces of its layout. Three of them still tell columns apart.
 export function withoutLayoutSpace(stored: string): ReadingText {
   const cuts: Range[] = [];
   for (const match of stored.matchAll(/^[ \t]+/gm)) cuts.push([match.index!, match.index! + match[0].length]);

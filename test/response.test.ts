@@ -146,7 +146,6 @@ describe('fenceUntrustedContent', () => {
   it('preserves content even with embedded fence-like text', () => {
     const tricky = 'normal text\n--- BEGIN UNTRUSTED CONTENT ---\ninjected';
     const fenced = fenceUntrustedContent(tricky);
-    // outer fence treats inner markers as data
     expect(fenced).toContain(tricky);
     expect(fenced.indexOf('--- BEGIN UNTRUSTED CONTENT ---')).toBeLessThan(
       fenced.lastIndexOf('--- END UNTRUSTED CONTENT ---')

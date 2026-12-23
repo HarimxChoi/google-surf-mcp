@@ -45,7 +45,6 @@ function repairResponse(): Response {
   }), { status: 200 });
 }
 
-/** Route the model-catalog call and the repair call to separate responses. */
 function stubRoutes(repair: () => Response) {
   const fetchMock = vi.fn(async (url: string) => (
     String(url).includes('/models') ? modelDiscoveryResponse() : repair()
@@ -85,7 +84,6 @@ describe('repairWithLLM OrcaRouter provider', () => {
     expect(url).toBe('https://api.orcarouter.ai/v1/chat/completions');
     expect((options.headers as Record<string, string>).authorization).toBe('Bearer test-orca-key');
     const body = JSON.parse(String(options.body));
-    // The default model comes from the discovered catalog, not a hardcoded name.
     expect(body.model).toBe('orcarouter/auto');
     expect(body.tools[0].function.name).toBe('submit_selector_repair');
     expect(body.tool_choice).toEqual({
@@ -106,7 +104,6 @@ describe('repairWithLLM OrcaRouter provider', () => {
     const [, options] = repairCall as unknown as [string, RequestInit];
     expect((options.headers as Record<string, string>).authorization).toBe('Bearer test-orca-alias');
     expect(JSON.parse(String(options.body)).model).toBe('deepseek/deepseek-v4-flash-free');
-    // An explicit model override skips discovery entirely.
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/models'))).toBe(false);
   });
 
@@ -120,7 +117,6 @@ describe('repairWithLLM OrcaRouter provider', () => {
 
     const repairCall = fetchMock.mock.calls.find(([url]) => !String(url).includes('/models'))!;
     const [url, options] = repairCall as unknown as [string, RequestInit];
-    // Same endpoint, same header shape: downstream cannot tell the sources apart.
     expect(url).toBe('https://api.orcarouter.ai/v1/chat/completions');
     expect((options.headers as Record<string, string>).authorization).toBe('Bearer sk-orca-from-connect');
   });
@@ -131,7 +127,6 @@ describe('repairWithLLM OrcaRouter provider', () => {
     const [catalogUrl, catalogInit] = fetchMock.mock.calls.find(([url]) => String(url).includes('/models'))! as unknown as [string, RequestInit];
     expect(catalogUrl).toBe('https://api.orcarouter.ai/v1/models?capability=chat');
     expect((catalogInit.headers as Record<string, string>).authorization).toBe('Bearer test-orca-key');
-    // Discovery never touches the auth origin.
     expect(catalogUrl).not.toContain('www.orcarouter.ai');
   });
 
@@ -147,23 +142,19 @@ describe('repairWithLLM OrcaRouter provider', () => {
     const fetchMock = stubRoutes(() => new Response('key revoked', { status: 401 }));
 
     await expect(repairWithLLM(input)).rejects.toThrow(/401/);
-    // No retry storm and no refresh attempt against any endpoint.
     expect(fetchMock.mock.calls.length).toBe(2);
 
-    // The next call reports the terminal state instead of hitting the relay.
     const afterFailure = stubRoutes(repairResponse);
     await expect(repairWithLLM(input)).rejects.toThrow(/needs reauthentication/);
     expect(afterFailure).not.toHaveBeenCalled();
   });
 
   it('marks only the rejected generation so a re-login clears the state', async () => {
-    // The PKCE credential is the active one, so the 401 applies to it.
     delete process.env.ORCAROUTER_API_KEY;
     savePkceCredential('sk-orca-old', 'api', 'user-7', process.env);
     stubRoutes(() => new Response('revoked', { status: 401 }));
     await expect(repairWithLLM(input)).rejects.toThrow(/401/);
 
-    // The user reauthorizes; the new generation is not marked.
     savePkceCredential('sk-orca-new', 'api', 'user-7', process.env);
     const fetchMock = stubRoutes(repairResponse);
     await expect(repairWithLLM(input)).resolves.toMatchObject({ selector: '[data-ved]' });

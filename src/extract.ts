@@ -58,7 +58,6 @@ export interface ExtractResult extends DocumentMetadata {
   document_format?: 'docx' | 'pptx' | 'hwp' | 'hwpx';
   document_catalog?: DocumentCatalog;
   contains_sensitive_content?: boolean;
-  // Set for a text that comes from the store.
   captured_at?: string;
   error?: string;
 }
@@ -167,7 +166,6 @@ export interface ExtractOptions {
   navTimeoutMs?: number;
   fence?: boolean;
   mode?: ExtractMode;
-  // Read HTML in the browser even when the fetched HTML already holds an article.
   render?: boolean;
 }
 
@@ -183,7 +181,6 @@ interface DiscoveryResult {
   metadata?: DocumentMetadata;
   finalUrl?: string;
   html?: { body: Buffer; charset?: string };
-  // What the page says about itself, for a short look at a page whose text cannot be read without a browser.
   described?: ExtractResult;
 }
 
@@ -438,8 +435,6 @@ const STATIC_HTML_MAX_BYTES = 3 * 1024 * 1024;
 const SPACE = /\s+/g;
 const PLACEHOLDERS = '[class*="skeleton" i], [class*="shimmer" i]';
 
-// Length of the readable text, and whether scripts of the page still have content to add: tables kept in comments,
-// fragments that are fetched later, or placeholders for them.
 function pageText(document: Document): { length: number; unfinished: boolean } {
   let length = 0, hidden = false;
   const walker = document.createTreeWalker(document.body, 4 | 128);
@@ -538,11 +533,9 @@ export async function extract(
   }
   if (mode === 'metadata') return { url, extraction_quality: 'metadata_only' };
 
-  // The page is here already, so a short look reads and keeps all of it. Only the reply is short.
   const short = mode === 'abstract', parsed = opts.render ? null
     : await extractStaticHtml(url, discovery, short ? MAX_RESEARCH_CAPTURE_CHARS : maxChars, fence).catch(() => null);
   if (parsed && (short || !parsed.partial)) return parsed.result;
-  // The description that the page gives of itself is enough for a short look and needs no browser.
   if (discovery.described) return discovery.described;
   const rendered = await renderPage(ctx, url, discovery, maxChars, navTimeoutMs, fence);
   // Scripts can also hide text that the HTML has. A much shorter reading does not replace the article.

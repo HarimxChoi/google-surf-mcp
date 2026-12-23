@@ -20,7 +20,6 @@ interface KnowledgeWriteReceipt {
   request_hash: string;
 }
 
-// Plans, experiments, decisions, ontology terms, entities, evidence and assertions.
 export abstract class KnowledgeStore extends CatalogStore {
   async listPlans(projectId: string): Promise<PlanRevisionRecord[]> {
     const db = await this.open();
@@ -213,7 +212,6 @@ export abstract class KnowledgeStore extends CatalogStore {
     return rows;
   }
 
-  // An entity by its ID, or by a name that only one entity of the project has.
   async findEntity(projectId: string, idOrName: string): Promise<EntityRecord | undefined> {
     const entity = await this.getEntity(idOrName);
     if (entity) return entity.project_id === projectId ? entity : undefined;
@@ -225,7 +223,6 @@ export abstract class KnowledgeStore extends CatalogStore {
     return active.length === 1 ? active[0] : undefined;
   }
 
-  // Current facts about an entity, whether they name it by ID or by name.
   async listEntityAssertions(entity: EntityRecord): Promise<AssertionRecord[]> {
     const pages = await (await this.open()).query<AssertionRecord[][]>(
       [entity.entity_id, entity.canonical_name].map((_, n) => `SELECT * OMIT id FROM assertion WHERE project_id = $project_id AND subject = $s${n}`).join(';'),

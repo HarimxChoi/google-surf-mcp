@@ -1,4 +1,3 @@
-// Korean words and what the same thing is called in English code, notes and papers. A key matches the start of a word, so endings do not matter.
 const TERMS = new Map(`
 가격 price
 가능 possible available
@@ -919,7 +918,6 @@ function endings(word: string): string[] {
     : [...new Set([word, /[^aeiou]y$/.test(word) ? `${word.slice(0, -1)}ies` : `${word}s`, `${stem}ed`, `${stem}ing`, `${double}ed`, `${double}ing`])];
 }
 
-// The English words for each known part of a Korean word: 정답행렬을 gives those of "answer" and of "matrix".
 export function englishWords(word: string): string[][] {
   const found: string[][] = [];
   for (let at = 0; at < word.length;) {

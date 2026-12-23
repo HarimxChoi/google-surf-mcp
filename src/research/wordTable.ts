@@ -35,7 +35,6 @@ export class WordTable {
         if (lower && kind === UPPER) break;
       }
       if (code < 128) { found(this.number(end, hash)); continue; }
-      // Another script touches this word: everything up to the next ASCII separator goes through the regular expressions.
       while (at < text.length && ((code = text.charCodeAt(at)) >= 128 || KIND[code])) at++;
       for (const word of tokens(text.slice(first, at))) found(this.add(word));
     }

@@ -36,9 +36,7 @@ export interface SearchOptions {
   locale?: string;
   healing?: StrategyHealing;
   humanlike?: HumanlikeBehavior;
-  // Also wait for Google's own answer above the results.
   aiAnswer?: boolean;
-  // The same for several queries, by position.
   aiAnswerFor?: number[];
 }
 
@@ -46,7 +44,6 @@ export interface SearchOutcome {
   results: SearchResult[];
   dropped: number;
   dropped_reasons: ResultClassification[];
-  // Partial loss only; a total failure throws instead.
   degraded_reasons?: string[];
   ai_answer?: AiAnswer;
 }

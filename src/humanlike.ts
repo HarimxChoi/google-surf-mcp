@@ -16,8 +16,6 @@ const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 const rand = (a: number, b: number) => a + Math.random() * (b - a);
 const randInt = (a: number, b: number) => Math.floor(rand(a, b + 1));
 
-// 2-layer randomization: per-call BehaviorParams ranges + per-action rand()
-// inside them, so cadence shifts call-to-call and defeats fingerprint locking.
 export function generateBehaviorParams(): BehaviorParams {
   return {
     mouse: {
@@ -25,7 +23,6 @@ export function generateBehaviorParams(): BehaviorParams {
       speed: rand(1.0, 2.0),
       overshoot: rand(0.05, 0.15),
     },
-    // Human search-box typing runs ~80-200ms/char.
     typing: {
       delay: [randInt(70, 110), randInt(150, 220)],
     },
@@ -46,7 +43,6 @@ function weightedChoice<T extends string>(weights: Record<T, number>): T {
   return Object.keys(weights)[0] as T;
 }
 
-// Avoid first 6 results (where ads/maps usually sit).
 function pickSafeTarget(results: BBox[]): BBox | null {
   if (results.length === 0) return null;
   const safeStart = Math.min(6, results.length - 1);
@@ -93,7 +89,6 @@ export class HumanlikeBehavior {
       const count = await links.count().catch(() => 0);
       if (count === 0) break;
 
-      // top-results bias: squared random concentrates idx near 0
       const cap = Math.min(9, count - 1);
       const idx = Math.floor(Math.random() ** 2 * (cap + 1));
 
@@ -262,7 +257,7 @@ export class HumanlikeBehavior {
             await page.mouse.move(x, startY + action.distancePx, { steps: 10 });
             await page.mouse.up();
           }
-        } catch { /* mouse api unavailable */ }
+        } catch {}
         break;
       case 'tab_blur_focus':
         await page.evaluate(() => {
@@ -285,7 +280,6 @@ export class HumanlikeBehavior {
     const [minSteps, maxSteps] = this.params.mouse.steps;
     const speed = this.params.mouse.speed;
     const overshootFrac = this.params.mouse.overshoot;
-    // per-step delay scaled by speed, kept random so cadence isn't fixed
     const stepDelay = () => sleep(rand(2, 9) / speed);
 
     switch (style) {
@@ -335,7 +329,6 @@ export class HumanlikeBehavior {
         const steps = randInt(minSteps, maxSteps);
         const startX = rand(50, 400);
         const startY = rand(50, 300);
-        // overshoot past the target along travel direction, then settle back
         const dist = Math.hypot(tx - startX, ty - startY) || 1;
         const over = dist * overshootFrac * rand(0.7, 1.3);
         const overshootX = tx + ((tx - startX) / dist) * over;

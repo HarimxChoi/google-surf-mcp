@@ -82,7 +82,6 @@ export async function mapSearchApiAnswer(body: JsonObject): Promise<AiAnswer | u
   const rows: JsonObject[] = Array.isArray(body.ai_overview.reference_links) ? body.ai_overview.reference_links : [];
   const links = rows.map(row => ({ title: text(row.title) ?? text(row.source) ?? '', url: text(row.link) ?? '' }));
   const places = new Map(rows.map((row, place) => [String(row.index ?? place), place + 1]));
-  // References are written as [0](address), and listed again at the end.
   return await completeAiAnswer({ links, text: markdown.replace(/^\[\[\d+\] - .*\]\(\S+\)$/gm, '')
     .replace(/ ?\[(\d+)\]\(\S+?\)(?=\s|$)/g, (_, index) => places.has(index) ? ` [${places.get(index)}]` : '') });
 }

@@ -19,7 +19,6 @@ function uniqueArtifacts(values: ArtifactReference[]): ArtifactReference[] {
   });
 }
 
-// Catalog records with their revisions, texts and write receipts.
 export abstract class CatalogStore extends ProjectStore {
   async getOperationReceipt(
     projectId: string,

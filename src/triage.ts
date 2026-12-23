@@ -23,7 +23,6 @@ const MIN_PEER_RESULTS = 3;
 const PEER_COLLAPSE_RATIO = 0.6;
 const MIN_BASELINE_RESULTS = 5;
 
-// Every signal is about the leading strategy, the one we would ship results from.
 export function degradationVotes(input: DegradationInput): string[] {
   const {
     resultsLen,

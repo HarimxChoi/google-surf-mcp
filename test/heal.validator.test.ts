@@ -51,7 +51,6 @@ describe('Gate A (geometric)', () => {
 
   it('fails when organic ratio < 0.6', () => {
     const verifications = goodVerification(10);
-    // 7 results overlap ad → only 3 organic out of 10 = 0.3 ratio
     for (let i = 0; i < 7; i++) {
       verifications[i].signals.inOrganicRegion = false;
     }
@@ -112,9 +111,9 @@ describe('Triple Gate (AND of A + B + C)', () => {
   });
 
   it('fails if any single gate fails', () => {
-    expect(runTripleGate(3, goodVerification(3), goodCandidate, goodLLM).passed).toBe(false); // A fails
-    expect(runTripleGate(8, goodVerification(8), { ...goodCandidate, blockSelector: '' }, goodLLM).passed).toBe(false); // B fails
-    expect(runTripleGate(8, goodVerification(8), goodCandidate, { ...goodLLM, confidence: 'low' }).passed).toBe(false); // C fails
+    expect(runTripleGate(3, goodVerification(3), goodCandidate, goodLLM).passed).toBe(false);
+    expect(runTripleGate(8, goodVerification(8), { ...goodCandidate, blockSelector: '' }, goodLLM).passed).toBe(false);
+    expect(runTripleGate(8, goodVerification(8), goodCandidate, { ...goodLLM, confidence: 'low' }).passed).toBe(false);
   });
 });
 
@@ -152,7 +151,7 @@ describe('Empirical 3-query test', () => {
     const results = [
       evaluateQuery('q1', 5, goodVerification(5)),
       evaluateQuery('q2', 5, goodVerification(5)),
-      evaluateQuery('q3', 1, goodVerification(1)),  // fails
+      evaluateQuery('q3', 1, goodVerification(1)),
     ];
     const report = evaluateEmpirical(results);
     expect(report.verdict).toBe('caution_flag');

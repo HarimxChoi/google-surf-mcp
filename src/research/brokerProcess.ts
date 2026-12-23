@@ -72,7 +72,6 @@ if (!acquiredOwnership) {
 }
 if (!acquiredOwnership) process.exit(0);
 const ownership = acquiredOwnership!;
-// Before anything can open the store.
 await completeSwap(config.root);
 
 const token = (await readFile(researchBrokerTokenPath(config.root), 'utf8')).trim();
@@ -446,7 +445,6 @@ server.on('error', async () => {
 const memoryTimer = setInterval(() => {
   if (stopping) return;
   const status = service.status();
-  // Background work of a store that is about to be compacted is not worth finishing first.
   if (compactDue && Date.now() - lastRequestAt >= compactIdleMs && !activeRequests && !status.drain_requested) {
     void service.requestDrain().then(() => scheduleIdle());
     return;

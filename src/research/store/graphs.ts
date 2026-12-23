@@ -15,7 +15,6 @@ const GRAPH_SEARCH_KINDS = new Set([
   'document', 'task', 'method', 'attempt', 'arm', 'measurement', 'byte_ledger', 'artifact', 'entity',
 ]);
 
-// Built graphs and their search rows.
 export abstract class GraphStore extends SourceStore {
   async markGraphDirty(projectId: string, marker: string): Promise<void> {
     const db = await this.open();

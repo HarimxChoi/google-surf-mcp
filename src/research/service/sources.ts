@@ -23,7 +23,6 @@ interface RepositoryCandidate {
   [key: string]: unknown;
 }
 
-// Reads project folders and GitHub repositories.
 export abstract class ServiceSources extends ServiceResearch {
   private async indexAdditionalRoot(projectId: string, label: string, path: string): Promise<void> {
     await this.locked('db-write', async () => {

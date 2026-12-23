@@ -10,7 +10,6 @@ import { type RetrievalLane } from './types.js';
 import { fuseRankedGroups, byScore } from './ranking.js';
 import { ServiceWordSearch } from './searchWords.js';
 
-// One wording by exact name, all words, vector and graph, each lane on its own.
 export abstract class ServiceLaneSearch extends ServiceWordSearch {
   async searchFamilies(
     projectIdValue: string,

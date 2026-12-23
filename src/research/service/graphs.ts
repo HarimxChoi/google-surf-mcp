@@ -27,7 +27,6 @@ function graphProjectionBytes(projection: GraphProjection): number {
   return bytes;
 }
 
-// Builds, keeps and exports project graphs.
 export abstract class ServiceGraphs extends ServiceJobs {
   private rememberGraphProjection(key: string, projection: GraphProjection): GraphProjection {
     const shared = this.graphArtifacts.get(projection.projection_id)?.projection ?? projection;
@@ -85,7 +84,6 @@ export abstract class ServiceGraphs extends ServiceJobs {
     const timer = setTimeout(() => {
       this.graphTimers.delete(projectId);
       this.schedule(async () => {
-        // One graph after the queued text is indexed, not one per batch.
         if (this.indexBacklog.get(projectId)) this.scheduleGraph(projectId);
         else {
           await this.materializeGraph([projectId]);

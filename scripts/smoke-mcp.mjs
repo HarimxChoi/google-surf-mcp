@@ -172,7 +172,6 @@ try {
     limit: 2, extract_mode: 'none',
   } });
   const states = evidence.structuredContent?.meta?.evidence?.questions;
-  // Questions with sources need no remark.
   if (evidence.isError || JSON.stringify(states?.map(state => [state.query_index, state.status])) !== '[[1,"degraded"],[2,"empty"]]'
     || evidence.structuredContent?.results?.[0]?.results?.length < 1) {
     throw new Error(`research-off evidence routing failed: ${JSON.stringify(evidence.structuredContent)}`);

@@ -83,7 +83,7 @@ export function parseResultsInBrowser(args: {
       const wrapped = parsed.hostname === 'www.google.com'
         && (parsed.pathname === '/goto' || parsed.pathname === '/url');
       if (!parsed.hostname.includes('google.com') || wrapped) externalLinkCount++;
-    } catch { /* malformed href */ }
+    } catch {}
   });
   const hveidCount = document.querySelectorAll('[data-hveid]').length;
   const lang = document.documentElement.lang || '';
@@ -108,7 +108,7 @@ export function parseResultsInBrowser(args: {
     '|' +
     skeletonTags.slice(-20).join(',');
 
-  const READ_MORE = /\s*(?:\.{3}|…)?\s*(?:Read more|More results|\uB354\uBCF4\uAE30)\s*$/i; // i18n data
+  const READ_MORE = /\s*(?:\.{3}|…)?\s*(?:Read more|More results|\uB354\uBCF4\uAE30)\s*$/i;
 
   const blocks = document.querySelectorAll(args.strategy.blockSelector);
   const blocksArr = Array.from(blocks);
@@ -148,11 +148,10 @@ export function parseResultsInBrowser(args: {
     seen.add(url);
 
     const sn = el.querySelector(args.strategy.snippetSelector);
-    // The line below the title shows where a redirect leads: an address, or for videos and forums a name.
     let site: string | undefined;
     if (wrappedGoogle) {
       const shown = [...a.querySelectorAll('cite')].map(cite => cite.textContent || '').find(text => /^https?:\/\//.test(text));
-      try { site = shown ? new URL(shown.split(' ')[0]).hostname : undefined; } catch { /* not an address */ }
+      try { site = shown ? new URL(shown.split(' ')[0]).hostname : undefined; } catch {}
       const lines = (a.innerText || '').split('\n').map(line => line.trim()).filter(line => line && line !== (t.textContent || '').trim());
       site ??= lines[0]?.slice(0, 80);
     }

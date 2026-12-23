@@ -41,7 +41,6 @@ function semanticSourceChunks(text: string): Array<{ text: string; start: number
   return chunks;
 }
 
-// Builds what search reads: text pieces, vectors, code structure and function texts.
 export abstract class ServiceIndexing extends ServiceGraphs {
   protected scheduleCodePrune(projectId: string, codeSnapshotId: string): void {
     this.schedule(async () => {
@@ -464,7 +463,6 @@ export abstract class ServiceIndexing extends ServiceGraphs {
 
   async writeFunctionCards(projectId: string, codeSnapshotId: string, symbols: CodeSymbolRecord[]): Promise<number> {
     let count = 0;
-    // Settings, results and notes have no functions but are searched the same way.
     const entries = [...await this.store.listCodeSourceEntries(projectId), ...await this.store.listCodeSourceEntries(projectId, false)];
     for await (const files of this.codeSourceBatches(projectId, entries, { count: 0 })) {
       const cards = functionCards(files, symbols);
@@ -472,7 +470,6 @@ export abstract class ServiceIndexing extends ServiceGraphs {
       count += cards.length;
     }
     await this.store.completeFunctionCards(projectId, codeSnapshotId);
-    // Build and save the index now rather than during somebody's first search.
     if (this.fast) await this.store.searchFunctionCards(projectId, [['index']], 1);
     return count;
   }

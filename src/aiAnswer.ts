@@ -2,11 +2,9 @@ import type { Page, Request } from 'playwright';
 import { GoogleLinks, isGoogleLink } from './googleLinks.js';
 import type { SearchResult } from './types.js';
 
-// Google's own answer above the results ("AI Overview"), with the pages it names. In `text`, [n] stands for the n-th source.
 export interface AiAnswer {
   text: string;
   sources: Array<{ title: string; url: string }>;
-  // Not finished in time, or shortened for the reply.
   partial?: true;
 }
 
@@ -41,7 +39,6 @@ function readInBrowser(boxSelector: string): PageAnswer | undefined {
     return title ? links.push({ title, url: anchor.href }) : 0;
   };
   for (const anchor of box.querySelectorAll<HTMLAnchorElement>('[data-src-id] a[href]')) if (!main.contains(anchor)) numberOf(anchor);
-  // The mark behind a sentence names one source and opens the others on click.
   for (const button of [...main.querySelectorAll('[data-icl-uuid]')]) {
     const mark = button.closest('[data-suuid]') ?? button, anchor = mark.querySelector<HTMLAnchorElement>('a[href]');
     const number = anchor ? numberOf(anchor) : 0;
@@ -76,14 +73,12 @@ function progressInBrowser(boxSelector: string): { chars: number; sources: numbe
 export const tidyAnswer = (text: string): string => text.replace(/[\u2060\u200b]/g, '').replace(/\u00a0/g, ' ').replace(/[ \t]+$/gm, '')
   .replace(/^([ ]*(?:-|\d+\.|##))\s*\n+/gm, '$1 ').replace(/ +(\[\d+\])/g, ' $1').replace(/\n([.,;:]\s)/g, '$1').replace(/\n{2,}/g, '\n').trim();
 
-// Keeps whole lines, and only the sources that the kept text names, numbered from 1.
 export function fitAiAnswer(answer: AiAnswer, maxChars: number): AiAnswer {
   let text = answer.text;
   if (text.length > maxChars) {
     const end = Math.max(text.lastIndexOf('\n', maxChars), 0);
     text = end >= maxChars / 3 ? text.slice(0, end) : `${text.slice(0, maxChars).replace(/\s\S*$/, '')} …`;
     if ((text.match(/^```/gm)?.length ?? 0) % 2) text = text.slice(0, text.lastIndexOf('```')).trimEnd() || text;
-    // A heading without its text says nothing.
     text = text.replace(/\n## [^\n]*$/, '').trimEnd();
   }
   const cited = [...new Set([...text.matchAll(/ \[(\d+)\]/g)].map(match => Number(match[1])))].filter(number => answer.sources[number - 1]);
@@ -92,7 +87,6 @@ export function fitAiAnswer(answer: AiAnswer, maxChars: number): AiAnswer {
   return { text, sources: order.map(number => answer.sources[number - 1]), ...(answer.partial || text.length < answer.text.length ? { partial: true as const } : {}) };
 }
 
-// Replaces Google's redirect links by the addresses of the pages, as far as Google gives them. A source that leads nowhere is left out with its marks.
 export async function completeAiAnswer(raw: { text: string; links: PageAnswer['links']; partial?: boolean }, links = new GoogleLinks(), results: SearchResult[] = []): Promise<AiAnswer | undefined> {
   const text = tidyAnswer(raw.text);
   if (!text) return undefined;
@@ -111,7 +105,6 @@ export async function completeAiAnswer(raw: { text: string; links: PageAnswer['l
   return { ...draft, sources, text: draft.text.replace(/ \[(\d+)\]/g, (_, number) => numbers.has(Number(number)) ? ` [${numbers.get(Number(number))}]` : '').replace(/( \[\d+\])\1+/g, '$1') };
 }
 
-// Never fails a search: without an answer the results stand for themselves.
 export async function readAiAnswer(page: Page, results: SearchResult[] = [], waitMs = WAIT_MS): Promise<AiAnswer | undefined> {
   try {
     const deadline = Date.now() + waitMs;
@@ -136,5 +129,4 @@ export async function readAiAnswer(page: Page, results: SearchResult[] = [], wai
 
 const REPLY_CHARS = 1_500, PARALLEL_REPLY_CHARS = 4_000, MIN_REPLY_CHARS = 350;
 
-// One answer may take as much as two results; the answers of parallel queries share a fixed amount.
 export const replyChars = (queries: number): number => Math.max(MIN_REPLY_CHARS, Math.min(REPLY_CHARS, Math.floor(PARALLEL_REPLY_CHARS / Math.max(1, queries))));

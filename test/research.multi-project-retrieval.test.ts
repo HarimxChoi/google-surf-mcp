@@ -68,7 +68,6 @@ describe('bounded multi-project retrieval', () => {
       const found = async (query: string, filters?: object) => (await service.searchBatch('alpha', query, [], 10, ['beta'], undefined, filters as never)).results;
       expect(new Set((await found('walruses')).flatMap(row => row.project_ids))).toEqual(new Set(['alpha', 'beta']));
       expect((await found('ceiling')).some(row => row.project_ids[0] === 'beta' && row.title.includes('betaBudget'))).toBe(true);
-      // Part of the words is enough, and a request for one lane gets only that lane.
       expect((await found('walruses submarine')).length).toBeGreaterThan(0);
       expect((await found('walruses', { retrieval_lanes: ['bm25'] })).every(row => row.source_family !== 'graph')).toBe(true);
       expect((await service.searchFamilies('alpha', 'walruses', 5)).bm25.map(row => row.project_ids[0])).toEqual(['alpha']);

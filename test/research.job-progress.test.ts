@@ -51,7 +51,6 @@ describe('background jobs keep their progress', () => {
     await service.waitForIdle();
     expect((await service.jobStatus('p', receipt.index_job_id!)).status).toBe('done');
     expect(staged).toHaveBeenCalledTimes(1);
-    // A new revision is indexed again.
     await service.writeCatalogRecord({ ...record(1), operation: 'patch', idempotency_key: 'm1-2', expected_revision: 1, body: 'Changed body' });
     await service.waitForIdle();
     expect(staged).toHaveBeenCalledTimes(2);
@@ -166,7 +165,6 @@ describe('background jobs keep their progress', () => {
     const db = await store.open();
     const count = async (table: string) => (await db.query<[Array<{ n: number }>]>(`SELECT count() AS n FROM ${table} GROUP ALL`).collect())[0][0]?.n ?? 0;
     expect([await count('retrieval_item'), await count('retrieval_vector'), await count('retrieval_exact')]).toEqual([450, 450, 900]);
-    // Changed terms replace the old ones, and removed items leave nothing behind.
     const fewer = items(2).map(item => ({ ...item, exact_terms: ['renamed'] }));
     await store.commitRetrievalGeneration('p', 'document', 'g2', await store.planRetrievalItemDelta('p', 'document', fewer), [], 'model');
     expect([await count('retrieval_item'), await count('retrieval_vector'), await count('retrieval_exact')]).toEqual([2, 2, 2]);

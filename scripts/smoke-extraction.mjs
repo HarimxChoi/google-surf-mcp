@@ -49,7 +49,6 @@ try {
   assert.match(html.content, /repeatable extraction test/);
   assert.equal(html.title, 'Extraction smoke article');
   const summary = await extract(context, `${base}/article`, { mode: 'abstract', maxChars: 1_500 });
-  // The page is downloaded for its description anyway, so its text is read as well.
   assert.match(summary.content, /repeatable extraction test/);
   assert.match(summary.description, /Concise fixture abstract/);
 

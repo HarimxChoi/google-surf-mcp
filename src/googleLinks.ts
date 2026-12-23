@@ -1,4 +1,3 @@
-// Turns the redirect addresses of a results page into the addresses of the pages themselves.
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
 function externalHttpUrl(value: string, base?: string): string | undefined {

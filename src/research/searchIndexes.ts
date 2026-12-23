@@ -1,4 +1,3 @@
-// Word and vector indexes of one project, held in memory. They replace searches that scan every project in the embedded database.
 import { join } from 'node:path';
 import { RecordId, type Surreal } from 'surrealdb';
 import type { GraphNodeRecord } from './contracts.js';
@@ -73,7 +72,6 @@ export class SearchIndexes {
     return { rows, texts };
   }
 
-  // Later changes go into a small second index until they reach a tenth of the first.
   private async documentWords(projectId: string): Promise<DocumentWords> {
     return (await this.documents.get(projectId, async held => {
       const version = this.textVersions.get(projectId) ?? 0;
@@ -93,7 +91,6 @@ export class SearchIndexes {
     }))!;
   }
 
-  // The best passage of every matching document.
   async searchDocuments(projectId: string, words: string[][], limit: number, allowed?: Set<string>): Promise<Array<Row & { score: number }>> {
     const index = await this.documentWords(projectId), { rows, members, current, added } = index;
     const found = index.words.search(words, limit * 20, row => {
@@ -121,7 +118,6 @@ export class SearchIndexes {
         loaded.values.set(values, loaded.ids.length * DIMENSIONS);
         loaded.ids.push(id); loaded.hashes.push(hash); loaded.sources.push(source);
       };
-      // Only new and changed vectors are read from the database.
       const missing: RecordId[] = [];
       for (const [id, source, hash] of listed) {
         const row = known.get(`${String(id.id)}\0${hash}`);
@@ -138,7 +134,6 @@ export class SearchIndexes {
     }))!;
   }
 
-  // Exact cosine ranking of all document vectors, one row per document. Undefined when the project has no vector of this model.
   async searchVectors(projectId: string, model: string, version: string, embedding: number[], limit: number, allowed?: Set<string>): Promise<Array<{ id: string; score: number }> | undefined> {
     const { ids, sources, values } = await this.documentVectors(projectId, model, version);
     if (!ids.length) return undefined;
@@ -152,7 +147,6 @@ export class SearchIndexes {
     return [...best.values()].sort((left, right) => right.score - left.score || (left.id < right.id ? -1 : 1)).slice(0, limit);
   }
 
-  // Word matches over whole functions and file parts, copies collapsed, one hit per file.
   async searchFunctions(projectId: string, snapshot: string, words: string[][], limit: number, load: () => Promise<FunctionCard[]>, allowed?: Set<string>): Promise<Array<Card & { score: number }>> {
     const index = await this.functions.get(projectId, async held => {
       if (held?.snapshot === snapshot) return { value: held };

@@ -2,7 +2,6 @@ export interface SearchResult {
   title: string;
   url: string;
   description: string;
-  // Given when Google hides the address: `url` is then its redirect link.
   site?: string;
 }
 

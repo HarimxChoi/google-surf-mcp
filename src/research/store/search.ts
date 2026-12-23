@@ -42,9 +42,7 @@ interface RetrievalReference {
   role?: string;
 }
 
-// Searches by exact name, words and vectors.
 export abstract class SearchStore extends RetrievalStore {
-  // Word matching of a project's documents.
   async searchDocumentWords(projectId: string, words: string[][], limit: number, scope?: RetrievalScope): Promise<LocalSearchHit[]> {
     if (!words.length) return [];
     const best = await this.searchIndexes.searchDocuments(projectId, words, limit, scope && new Set(scope.document_ids));
@@ -537,7 +535,6 @@ export abstract class SearchStore extends RetrievalStore {
     preparedSourceRanks?: () => ReturnType<SearchStore['searchSourceRanks']>,
     scope?: RetrievalScope,
   ): Promise<LocalSearchHit[]> {
-    // As in the database, a text must hold all words of the query.
     if (this.wordsInMemory) return fuseByRank(await Promise.all([
       this.searchDocumentWords(projectId, [[query]], limit, scope), this.searchFunctionCards(projectId, [[query]], limit, scope)]), limit);
     const db = await this.open();
@@ -616,7 +613,6 @@ export abstract class SearchStore extends RetrievalStore {
       .sort((left, right) => right.score - left.score || (left.content_hash < right.content_hash ? -1 : 1)), ...ranks.slice(top).map(row => ({ ...row, score: 0 }))];
   }
 
-  // Partial keyword matching: separate ranked lists for documents, code files and graph records of one project.
   async searchProjectAnyWords(projectId: string, words: string[][], limit: number, scope?: RetrievalScope): Promise<{
     documents: LocalSearchHit[]; sources: LocalSearchHit[];
   }> {

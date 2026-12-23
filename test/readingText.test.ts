@@ -49,7 +49,6 @@ describe('replies in reading form', () => {
     expect(first.content).not.toContain('https://');
     expect(first.captured_length).toBe(content.length);
     expect(first.evidence_spans.map((span: { start: number; end: number }) => content.slice(span.start, span.end)).join()).toContain(link('topic7', 7));
-    // The places of the first read keep its parts out of the second one.
     const second = read({ query: 'topic7 subject8', max_chars: 300, exclude_ranges: first.evidence_spans.map((span: { start: number; end: number }) => [span.start, span.end]) });
     expect(second.content).toContain('subject8');
     expect(second.content).not.toContain('topic7 ');

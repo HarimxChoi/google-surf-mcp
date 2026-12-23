@@ -44,7 +44,6 @@ async function sha256File(path: string): Promise<string> {
   return hash.digest('hex');
 }
 
-// Catalog records: write, read, compare, verify and move between stores.
 export abstract class ServiceCatalog extends ServiceIndexJobs {
   async updateProjectContext(input: {
     project_id: string;

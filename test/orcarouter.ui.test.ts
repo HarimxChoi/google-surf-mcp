@@ -51,7 +51,6 @@ const CATALOG = {
   ],
 };
 
-/** Stub only the upstream catalog call; the test's own HTTP calls pass through. */
 function stubUpstreamCatalog(handler: () => Response | Promise<Response>) {
   const mock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
@@ -88,7 +87,6 @@ describe('OrcaRouter configuration UI', () => {
     expect(response.headers.get('content-security-policy')).toBe("frame-ancestors 'none'");
     expect(response.headers.get('x-frame-options')).toBe('DENY');
     const page = await response.text();
-    // The page carries no key and no template for one.
     expect(page).not.toContain(API_KEY);
     expect(page).toContain('type="password"');
     expect(page).toContain('Connect with OrcaRouter');
@@ -97,7 +95,6 @@ describe('OrcaRouter configuration UI', () => {
       models: Array<{ id: string }>; source: string; degraded: boolean;
     };
     expect(JSON.stringify(models)).not.toContain(API_KEY);
-    // The upstream request did carry it, from the server side only.
     const catalogCalls = upstream.mock.calls.filter(([url]) => String(url).includes('api.orcarouter.ai'));
     expect(String((catalogCalls[0][1]?.headers as Record<string, string>).authorization)).toBe(`Bearer ${API_KEY}`);
   });
@@ -110,7 +107,6 @@ describe('OrcaRouter configuration UI', () => {
     expect(status.source).toBe('api-key');
     expect(status.needsReauth).toBe(false);
     expect(String(status.keyMasked)).not.toContain(API_KEY);
-    // The label carries no key material at all, only the one-way fingerprint.
     expect(String(status.keyMasked)).not.toMatch(/sk-orca/);
     expect(String(status.keyMasked)).toBe(`orca-key#${status.generation}`);
     expect(status.origins).toEqual({
@@ -240,7 +236,6 @@ describe('OrcaRouter configuration UI', () => {
     const multimodal = await (await realFetch(`${handle.url}api/models?capability=chat&input_modality=image`)).json() as {
       models: Array<{ id: string }>;
     };
-    // The text-only model drops out; the image generator never appears.
     expect(multimodal.models.map((m) => m.id)).toEqual(['openai/gpt-5.5']);
   });
 
@@ -255,7 +250,6 @@ describe('OrcaRouter configuration UI', () => {
     expect(payload.source).toBe('seed');
     expect(payload.reason).toBeTruthy();
     expect(payload.models.length).toBeGreaterThan(0);
-    // The page offers a listbox, never a free-text model field.
     const page = await (await realFetch(handle.url)).text();
     expect(page).toContain('role="listbox"');
     expect(page).not.toMatch(/<input[^>]+id="model"/);

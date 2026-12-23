@@ -1,14 +1,12 @@
 import { createHash } from 'node:crypto';
 import type { CodeSymbolRecord } from './contracts.js';
 
-// One searchable text per function: where it is, what it is called, its comment, signature and the start of its body.
 export interface FunctionCard {
   entry_id: string;
   path: string;
   name: string;
   start_line: number;
   end_line: number;
-  // Where the lines sit in the text that has this hash, so that a hit can show the current text and its pages.
   span_start: number;
   span_end: number;
   content_hash?: string;
@@ -24,7 +22,6 @@ function normalizedCode(lines: string[]): string {
   return lines.filter(line => line.trim() && !COMMENT.test(line)).map(line => line.replace(/\s+/g, '')).join('\n');
 }
 
-// What no function covers: whole settings, notes and data files, and the code outside functions, in parts as long as a function card.
 function fileParts(
   file: { source_entry_id: string; path: string }, lines: string[], maxChars: number, hash: (value: string) => string, minimum: number, maxParts = 20,
 ): Array<Omit<FunctionCard, 'span_start' | 'span_end'>> {
@@ -76,14 +73,12 @@ export function functionCards(
           .slice(0, maxChars),
       });
     }
-    // A few loose lines next to functions say nothing; a small file on its own stays findable.
     cards.push(...fileParts(file, rest, maxChars, hash, cards.length > before ? 60 : 0)
       .map(part => ({ ...part, ...span(part.start_line, part.end_line) })));
   }
   return cards;
 }
 
-// The first card of every clone group.
 export function distinctCards<T extends Pick<FunctionCard, 'clone'>>(cards: T[]): T[] {
   const seen = new Set<string>();
   return cards.filter(card => !seen.has(card.clone) && seen.add(card.clone));

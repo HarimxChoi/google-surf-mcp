@@ -75,14 +75,12 @@ describe('UnifiedCache', () => {
   });
 
   it('atomic write (no partial state on power loss)', async () => {
-    // sequential writes shouldn't corrupt
     await Promise.all([
       cache.set('search', 'race1', { v: 1 }),
       cache.set('search', 'race1', { v: 2 }),
       cache.set('search', 'race1', { v: 3 }),
     ]);
     const got = await cache.get<{ v: number }>('search', 'race1');
-    // any of the writes may win, but result must parse as valid JSON
     expect(got).not.toBeNull();
     expect([1, 2, 3]).toContain(got!.v);
   });

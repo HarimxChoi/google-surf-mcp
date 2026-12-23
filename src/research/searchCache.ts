@@ -5,15 +5,12 @@ import { deserialize, serialize } from 'node:v8';
 
 const FORMAT = 1;
 
-// Search indexes held in memory per project, with a copy on disk so that a restarted worker does not build them again.
-// The caller decides whether a held value is current; this class loads each project once at a time and limits memory.
 export class SearchCache<T extends object> {
   private readonly held = new Map<string, { value: T; bytes: number }>();
   private readonly loads = new Map<string, Promise<T | undefined>>();
 
   constructor(private readonly options: {
     kind: string; dir?: string; maxBytes: number; bytes: (value: T) => number;
-    // What is written to disk, and back. Small projects are not written: building them is as fast as reading.
     save: (value: T) => unknown; restore: (saved: unknown) => T; minSavedBytes?: number;
   }) {}
 
@@ -72,7 +69,6 @@ export class SearchCache<T extends object> {
   }
 }
 
-// Removes partial files a killed process left behind.
 export async function cleanSearchCache(dir: string): Promise<void> {
   for (const name of await readdir(dir).catch(() => [] as string[])) {
     if (name.endsWith('.tmp')) await rm(join(dir, name), { force: true }).catch(() => {});

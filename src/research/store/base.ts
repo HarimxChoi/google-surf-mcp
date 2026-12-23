@@ -13,14 +13,12 @@ import { SearchIndexes } from '../searchIndexes.js';
 import { SCHEMA, HNSW_SCHEMA, TEXT_INDEXES, CORE_ONTOLOGY } from './schema.js';
 import { rocksDbEndpoint } from './common.js';
 
-// Opens and closes the database, and runs its transactions.
 export abstract class StoreBase {
   private db?: Surreal;
   private opening?: Promise<Surreal>;
   protected readonly retrievalReads = new RetrievalReadCache();
   readonly searchIndexes: SearchIndexes;
   documentVectorsOnly = false;
-  // Words are searched in memory, so the database holds no text or vector index of its own.
   wordsInMemory = false;
   protected jobArchive?: { name: string; sources: Promise<ArchivedJobSources> };
   // True once a compact run has finished on this store; decides the search and row format.
@@ -35,7 +33,6 @@ export abstract class StoreBase {
     protected readonly databaseName = 'research',
     protected readonly openTimeoutMs = 15_000,
   ) {
-    // Copies on disk only make sense next to a database on disk.
     this.searchIndexes = new SearchIndexes(async () => await this.open(), endpoint.startsWith('rocksdb:') ? root : undefined);
   }
 
@@ -139,7 +136,6 @@ export abstract class StoreBase {
     if (!this.wordsInMemory) await db.query(TEXT_INDEXES.map(([name, table]) => (
       `DEFINE INDEX IF NOT EXISTS ${name} ON TABLE ${table} FIELDS text FULLTEXT ANALYZER research_text BM25${build}`)).join(';')).collect();
     if (this.wordsInMemory) {
-      // Indexes of an older store stay until it is compacted.
     } else if (this.vectorBackend === 'hnsw' || this.vectorBackend === 'compact') {
       await db.query(HNSW_SCHEMA.replace(/;$/, build)).collect();
     } else {

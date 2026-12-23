@@ -6,7 +6,6 @@ import { previewProjectFiles, type ProjectRootInput } from '../projectInventory.
 import { cleanProjectId, cleanTime } from './common.js';
 import { ServiceCatalog } from './catalog.js';
 
-// What a project holds: overview, context, current view, and forgetting it.
 export abstract class ServiceProjects extends ServiceCatalog {
   async projectContext(
     projectIdValue: string,

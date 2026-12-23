@@ -17,15 +17,12 @@ function forms(word: string): string[] {
     if (word.length > 4 && word.endsWith('ed')) out.push(word.slice(0, -2), word.slice(0, -1));
   } else if (/^[가-힣]{3,}$/u.test(word) && PARTICLE.test(word)) out.push(word.replace(PARTICLE, ''));
   else {
-    // An English word with a Korean ending, as in "GPU에서".
     const foreign = /^([a-z\d]+)[가-힣]+$/u.exec(word)?.[1];
     if (foreign) out.push(...forms(foreign));
   }
   return [...new Set(out)].filter(form => form.length > 1);
 }
 
-// One entry per content word, holding the spellings that count as that word.
-// `english` lets a Korean word also match its English translations.
 export function queryWords(query: string, limit = 14, english = false): string[][] {
   // A single term is an exact lookup (an identifier, a file name): all of its parts must match.
   const single = query.trim();
@@ -48,7 +45,6 @@ export async function mapLimited<T, R>(items: T[], size: number, run: (item: T) 
   return results;
 }
 
-// Sums, over the words, the best score among each word's spellings.
 export function sumWordScores<T>(words: string[][], found: Map<string, T[]>, key: (row: T) => string | undefined, score: (row: T) => number) {
   const total = new Map<string, { row: T; score: number }>();
   for (const spellings of words) {
@@ -67,7 +63,6 @@ export function sumWordScores<T>(words: string[][], found: Map<string, T[]>, key
   return [...total.entries()].sort((left, right) => right[1].score - left[1].score || (left[0] < right[0] ? -1 : 1));
 }
 
-// In-memory word index over file paths; paths are not part of the full-text index.
 export class PathIndex {
   private readonly words = new Map<string, string[]>();
   private readonly files = new Set<string>();
@@ -92,7 +87,6 @@ export class PathIndex {
   }
 }
 
-// Compact in-memory BM25 index: one posting list per word in flat typed arrays.
 export interface WordIndexState {
   size: number; ids: Map<string, number>; offsets: Uint32Array; rows: Uint32Array; counts: Uint8Array; lengths: Uint32Array; average: number;
 }
@@ -184,7 +178,6 @@ export class WordIndex {
   }
 }
 
-// Score of the best run of `size` lines: finds one matching function inside a long file.
 export function bestPassage(text: string, words: string[][], weights: number[], size = 30): number {
   const forms = words.map(spellings => spellings.map(tokens).filter(parts => parts.length));
   const hits: Array<[line: number, word: number]> = [];

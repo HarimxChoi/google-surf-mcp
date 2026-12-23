@@ -64,7 +64,6 @@ function parseIdleMs(): number {
 }
 const IDLE_CLOSE_MS = parseIdleMs();
 
-// sequential ctx lifecycle
 let ctxPromise: Promise<BrowserContext> | null = null;
 let ctxClosing: Promise<void> | null = null;
 let ctxMode: StealthMode | null = null;
@@ -90,7 +89,6 @@ function getSequentialCtx(mode: StealthMode = 'off'): Promise<BrowserContext> {
   if (ctxPromise && ctxDead) {
     return closeSequential().then(() => getSequentialCtx(mode));
   }
-  // If a ctx exists but with a different stealth mode, close and rebuild.
   if (ctxPromise && ctxMode !== null && ctxMode !== mode) {
     return closeSequential().then(() => getSequentialCtx(mode));
   }
@@ -130,7 +128,6 @@ function closeSequential(): Promise<void> {
   return ctxClosing;
 }
 
-// pool lifecycle
 let pool: SearchPool | null = null;
 let poolPromise: Promise<SearchPool> | null = null;
 let poolClosing: Promise<void> | null = null;
@@ -144,7 +141,6 @@ export function getPoolHealth(): { warmFailures: number; fallback: boolean } {
 
 function ensurePool(mode: StealthMode = 'off'): Promise<SearchPool> {
   if (poolClosing) return poolClosing.then(() => ensurePool(mode));
-  // Pool reflects current cascade mode; rebuild on transition.
   if (pool && poolMode !== null && poolMode !== mode) {
     return resetPool().then(() => ensurePool(mode));
   }
@@ -182,7 +178,6 @@ async function resetPool(): Promise<void> {
   return poolClosing;
 }
 
-// ref-counted idle auto-close
 let seqActive = 0;
 let poolActive = 0;
 let seqIdleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -345,7 +340,6 @@ async function prepareSearchProvider(
 // A short look keeps only the first page of a PDF. Longer stored texts are whole documents.
 const WHOLE_TEXT_CHARS = 2_500, STORED_LOOKUP_MS = 2_000;
 
-// A page is downloaded once. Its text is stored, and later reads of the same project choose their parts from there.
 async function storedSource(projectId: string | undefined, url: string, mode = 'full', render = false): Promise<ExtractResult | undefined> {
   if (!baseDeps.config.researchEnabled || render || mode === 'metadata') return undefined;
   const page = await Promise.race([
@@ -1158,7 +1152,6 @@ server.registerTool('extract', {
   project_id?: string;
   memory_handle?: string;
 } & SessionMemoryArgs) => {
-  // Metadata has no text to choose from.
   const reply = args.mode === 'metadata' ? { ...args, response_content: 'full' as const } : args;
   const cached = readCachedExtraction(args, buildDeps(args.project_id));
   if (cached) {

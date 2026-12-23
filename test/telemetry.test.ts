@@ -86,7 +86,6 @@ describe('Telemetry', () => {
 
     it('never throws when the underlying directory is inaccessible', async () => {
       const tel = new Telemetry(join(tmpDir, 'nonexistent', 'deep'), true);
-      // Constructor may have failed to mkdir; record() must still resolve.
       await expect(tel.record('cache.hit', { namespace: 'search' })).resolves.toBeUndefined();
     });
 
@@ -110,7 +109,6 @@ describe('Telemetry', () => {
 
   describe('query()', () => {
     async function seed(tel: Telemetry) {
-      // Two events on 05-15, two on 05-16. Two types.
       writeFileSync(
         join(tmpDir, '2026-05-15.jsonl'),
         [
@@ -143,8 +141,6 @@ describe('Telemetry', () => {
     });
 
     it('sinceDays applies a rolling window from now', async () => {
-      // now=05-16 12:00. sinceDays=1 → cutoff=05-15 12:00.
-      // Events before 05-15 12:00 are excluded; events after are kept.
       const tel = new Telemetry(tmpDir, true, { now: () => new Date('2026-05-16T12:00:00Z') });
       await seed(tel);
       const events = await tel.query({ sinceDays: 1 });
@@ -183,7 +179,7 @@ describe('Telemetry', () => {
           JSON.stringify({ ts: '2026-05-16T02:00:00Z', type: 'search.outcome', data: { resultsLen: 5 } }),
           JSON.stringify({ ts: '2026-05-16T03:00:00Z', type: 'search.outcome', data: { resultsLen: 10 } }),
           JSON.stringify({ ts: '2026-05-16T04:00:00Z', type: 'search.outcome', data: { resultsLen: 'bogus' } }),
-          JSON.stringify({ ts: '2026-05-16T05:00:00Z', type: 'search.outcome', data: { /* missing */ } }),
+          JSON.stringify({ ts: '2026-05-16T05:00:00Z', type: 'search.outcome', data: {} }),
         ].join('\n') + '\n',
       );
     }
@@ -196,7 +192,6 @@ describe('Telemetry', () => {
     it('percentile ignores non-numeric and missing fields', async () => {
       const tel = new Telemetry(tmpDir, true, { now: () => new Date('2026-05-16T12:00:00Z') });
       await seedNumeric(tel);
-      // 3 valid values: [1, 5, 10]. p=0.5 → index 1 → 5.
       expect(await tel.percentile('search.outcome', 'resultsLen', 0.5)).toBe(5);
       expect(await tel.percentile('search.outcome', 'resultsLen', 0.0)).toBe(1);
       expect(await tel.percentile('search.outcome', 'resultsLen', 0.99)).toBe(10);
@@ -205,7 +200,6 @@ describe('Telemetry', () => {
     it('movingAverage ignores invalid values', async () => {
       const tel = new Telemetry(tmpDir, true, { now: () => new Date('2026-05-16T12:00:00Z') });
       await seedNumeric(tel);
-      // (1 + 5 + 10) / 3 = 5.333...
       const avg = await tel.movingAverage('search.outcome', 'resultsLen');
       expect(avg).toBeCloseTo(5.333, 2);
     });
@@ -218,10 +212,6 @@ describe('Telemetry', () => {
     it('ewma processes events oldest → newest with configurable alpha', async () => {
       const tel = new Telemetry(tmpDir, true, { now: () => new Date('2026-05-16T12:00:00Z') });
       await seedNumeric(tel);
-      // Values in time order: 1, 5, 10. alpha=0.5.
-      // step1: 1
-      // step2: 0.5*5 + 0.5*1 = 3
-      // step3: 0.5*10 + 0.5*3 = 6.5
       const ewma = await tel.ewma('search.outcome', 'resultsLen', { alpha: 0.5 });
       expect(ewma).toBeCloseTo(6.5, 5);
     });
@@ -234,7 +224,6 @@ describe('Telemetry', () => {
     it('ewma default alpha is 0.3', async () => {
       const tel = new Telemetry(tmpDir, true, { now: () => new Date('2026-05-16T12:00:00Z') });
       await seedNumeric(tel);
-      // alpha=0.3: 1 → 0.3*5+0.7*1 = 2.2 → 0.3*10+0.7*2.2 = 4.54
       const ewma = await tel.ewma('search.outcome', 'resultsLen');
       expect(ewma).toBeCloseTo(4.54, 2);
     });
@@ -253,7 +242,6 @@ describe('Telemetry', () => {
         join(tmpDir, '2026-05-16.jsonl'),
         JSON.stringify({ ts: '2026-05-16T01:00:00Z', type: 'tool.error', data: {} }) + '\n',
       );
-      // Non-jsonl files must be ignored.
       writeFileSync(join(tmpDir, 'README.txt'), 'noise');
 
       const tel = new Telemetry(tmpDir, true);

@@ -7,7 +7,6 @@ import type { ResearchQueryState, ResearchSearchBatchResult, RetrievalLane } fro
 
 const now = (): string => new Date().toISOString();
 
-// The searches of this process by request ID, for query status and cancellation.
 export class QueryStates {
   private readonly states = new Map<string, ResearchQueryState>();
   private readonly controllers = new Map<string, AbortController>();
@@ -53,7 +52,6 @@ export interface QueryRunInput {
   queries: string[];
   projectIds: string[];
   lanes: Set<RetrievalLane>;
-  // The lanes that run for every wording; the graph follows once for all.
   baseLanes: RetrievalLane[];
   limit: number;
   candidateLimit: number;
@@ -63,8 +61,6 @@ export interface QueryRunInput {
   signal?: AbortSignal;
 }
 
-// One search from start to answer: its reported state, cancellation and deadline, and what it has found so far,
-// so that a search that is cut off still returns something.
 export class QueryRun {
   readonly degraded: Set<RetrievalLane>;
   readonly counts = { exact: 0, bm25: 0, vector: 0, graph: 0, fused: 0 };
@@ -136,7 +132,6 @@ export class QueryRun {
 
   retrievalFinished(): void { this.retrievalFinishedAt = performance.now(); }
 
-  // Keeps the rows a lane found for one wording, and what the answer would be if the search stopped now.
   publishLane(index: number, lane: RetrievalLane, rows: LocalSearchHit[], complete: boolean, degraded: boolean): void {
     const { baseLanes, limit, candidateLimit } = this.input;
     if (this.signal.aborted || this.states.get(this.input.id)?.status !== 'running') return;
@@ -183,7 +178,6 @@ export class QueryRun {
     return result;
   }
 
-  // After an error: a search that was cancelled or ran out of time answers with what it has.
   stop(error: unknown): ResearchSearchBatchResult {
     const state = this.state, cancelled = this.signal.aborted;
     if (cancelled) for (const lane of this.input.lanes) if (!state.completed_lanes.includes(lane)) this.degraded.add(lane);

@@ -52,7 +52,6 @@ describe('withBackoff', () => {
       initialMs: 100, maxAttempts: 4, factor: 2,
       sleep: async (ms) => { delays.push(ms); },
     })).rejects.toThrow('x');
-    // 3 retries with delays after attempts 1, 2, 3: 100, 200, 400.
     expect(delays).toEqual([100, 200, 400]);
   });
 

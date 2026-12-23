@@ -28,7 +28,6 @@ function utf8Page(text: string, requestedStart: number, requestedBytes: number):
   };
 }
 
-// Files, documents, code structure and function texts.
 export abstract class SourceStore extends JobStore {
   async replaceCodeStructure(
     projectId: string,
@@ -488,7 +487,6 @@ export abstract class SourceStore extends JobStore {
       source_map: mapId ? readDocumentSourceMap(await this.getDocumentSourceMap(mapId), text) : undefined };
   }
 
-  // When the text that is searched now was written.
   async documentTextTime(documentId: string, chunkSetId?: string): Promise<string | undefined> {
     const [times] = await (await this.open()).query<[string[]]>(
       `SELECT VALUE updated_at FROM chunk WHERE document_id = $document_id AND chunk_set_id = ${chunkSetId ? '$chunk_set_id' : 'NONE'} LIMIT 1`,

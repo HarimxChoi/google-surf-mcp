@@ -9,7 +9,6 @@ import type {
 import { type KnowledgeJobInput, knowledgeJobKey, cleanText } from './common.js';
 import { ServiceCore } from './core.js';
 
-// Job records: queue, progress, cancel and finish.
 export abstract class ServiceJobs extends ServiceCore {
   protected async checkpointKnowledgeJobForDrain(
     projectId: string,
@@ -183,7 +182,6 @@ export abstract class ServiceJobs extends ServiceCore {
     result_digest?: string;
     result_counts?: Record<string, number>;
     error?: string;
-    // An operator's request starts the count of unfinished runs again.
     reset_attempts?: boolean;
   }): Promise<KnowledgeJobRecord> {
     const project = await this.ensureProject(input.project_id);
@@ -202,7 +200,6 @@ export abstract class ServiceJobs extends ServiceCore {
       if (!allowed[job.status].includes(input.status)) {
         throw new Error(`invalid job transition: ${job.status} -> ${input.status}`);
       }
-      // A finished job that runs again needs its archived source list back.
       const { affected_sources_archive: archived, affected_source_count: _count, ...plain } = job;
       const base = input.status === 'queued' && archived
         ? { ...plain, affected_source_ids: await this.store.archivedJobSources(job) } : job;

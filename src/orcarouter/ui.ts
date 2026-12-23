@@ -1,13 +1,3 @@
-// A local OrcaRouter configuration surface.
-//
-// `google-surf-mcp orcarouter ui` serves this on 127.0.0.1 and opens it. It is
-// the browser-facing half of the provider: it shows the two authentication
-// entry points and the capability-filtered model selectors.
-//
-// The API key never reaches the browser. Catalog discovery runs on this
-// server-side process and only minimal model metadata is sent to the page —
-// the same key boundary the rest of this project uses.
-
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
@@ -36,11 +26,9 @@ export interface UiServerHandle {
   port: number;
   url: string;
   close: () => Promise<void>;
-  /** Catalog snapshot for tests, refreshed on the same cache the UI uses. */
   catalog: (capability: OrcaCapability, inputModality?: string) => Promise<OrcaCatalog>;
 }
 
-/** Server-side catalog cache: one fetch per capability serves every selector. */
 function createCatalogCache(endpoints: OrcaEndpoints) {
   const cached = new Map<string, { at: number; catalog: OrcaCatalog }>();
   return {
@@ -98,7 +86,6 @@ function toWireModels(catalog: OrcaCatalog, capability: OrcaCapability, inputMod
 }
 
 export interface UiServerOptions {
-  /** Overridable so tests can pin the catalog origin to a local fake. */
   env?: Record<string, string | undefined>;
   now?: () => number;
 }
@@ -159,8 +146,6 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
           configured: credential !== null,
           source: credential?.source ?? null,
           scope: credential?.scope ?? null,
-          // Only the display form ever crosses into the browser: a one-way
-          // fingerprint with no key material in it.
           keyMasked: credential ? redactKey(credential.key) : null,
           generation: credential?.generation ?? null,
           needsReauth: credential ? needsReauth(credential, env) : false,
@@ -177,14 +162,11 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
         const capability = (url.searchParams.get('capability') ?? 'chat') as OrcaCapability;
         const inputModality = url.searchParams.get('input_modality') ?? undefined;
         const credential = await resolveCredential(env);
-        // Ask for the catalog slice that matches the entry point: a
-        // chat-filtered catalog contains no embedding or image models.
         const catalog = await catalogFor(credential?.key, capability);
         const models = toWireModels(catalog, capability, inputModality);
         sendJson(res, 200, {
           capability,
           inputModality: inputModality ?? 'text',
-          // The page renders the degraded state from these two flags.
           source: catalog.source,
           degraded: catalog.degraded,
           reason: catalog.reason ?? null,
@@ -207,8 +189,6 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
         cache.invalidate();
         sendJson(res, 200, {
           saved: true,
-          // A format check is not a validity check: no non-billing validation
-          // request exists, so validity stays unknown until the first request.
           formatLooksValid: looksLikeOrcaKey(key),
           keyMasked: redactKey(key),
         });
@@ -223,7 +203,6 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
       }
 
       if (url.pathname === '/favicon.ico') {
-        // The page uses no favicon; answer explicitly so the console stays clean.
         res.writeHead(204).end();
         return;
       }
@@ -254,10 +233,6 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
   };
 }
 
-/**
- * The configuration page. It is a plain document with no build step, matching
- * how the rest of this project ships its local viewer.
- */
 const CONFIG_PAGE = String.raw`<!doctype html>
 <html lang="en">
 <head>

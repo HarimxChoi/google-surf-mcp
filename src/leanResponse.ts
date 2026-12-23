@@ -3,9 +3,6 @@ import { formatToolResponse, type CallToolResult } from './response.js';
 
 type Fields = Record<string, unknown>;
 
-// What a tool answers is read by a model and stays in its context. This keeps what a next step can use and drops
-// identifiers given twice, offsets, hashes and figures about how the answer was made.
-// SURF_RESPONSE_DETAILS=true returns everything, for programs that store the answers.
 const details = (): boolean => process.env.SURF_RESPONSE_DETAILS?.toLowerCase() === 'true';
 const object = (value: unknown): Fields => value && typeof value === 'object' && !Array.isArray(value) ? value as Fields : {};
 const list = (value: unknown): Fields[] => Array.isArray(value) ? value.map(object) : [];
@@ -46,12 +43,10 @@ const META_NOISE = ['provider', 'browser_engine', 'cache', 'strategy', 'fusion',
 function leanMeta(value: unknown, input: { request_id?: string; include_project_ids?: string[]; all_projects?: boolean }): Fields {
   const { evidence, response, extraction, ...rest } = object(value);
   const meta = without(rest, META_NOISE), partial = meta.partial === true || meta.incomplete_reason;
-  // The caller knows its own request ID; it needs one only to look up an answer that is not finished.
   if (!partial) delete meta.request_id;
   if (!input.all_projects && !input.include_project_ids?.length) delete meta.project_ids;
   meta.omitted_results ??= object(response).omitted_results;
   meta.extraction = pick(object(extraction), ['failed', 'skipped', 'remaining_url_count', 'remaining_urls']);
-  // Only questions that need another step.
   const open = list(object(evidence).questions).filter(row => row.status !== 'sources_found' || row.quality_issues || row.extraction_failed_count)
     .map(row => pick({ ...row, query_index: String(row.query_index) }, ['query_index', 'status', 'quality_issues', 'extraction_failed_count', 'next_step']))
     .map(row => ({ ...row, query_index: Number(row.query_index) }));
@@ -62,7 +57,6 @@ function leanMeta(value: unknown, input: { request_id?: string; include_project_
 const usable = (result: CallToolResult): result is CallToolResult & { structuredContent: Fields } => !details() && !result.isError && Boolean(result.structuredContent);
 const answer = (data: Fields): CallToolResult => formatToolResponse(Object.fromEntries(Object.entries(data).filter(([, value]) => value !== undefined)));
 
-// `search`, `search_parallel` and `project_memory_search`.
 export function leanSearch(result: CallToolResult, input: { request_id?: string; include_project_ids?: string[]; all_projects?: boolean }): CallToolResult {
   if (!usable(result)) return result;
   const { elapsed_ms: _elapsed, query: _query, results, groups, meta, ai_answer, ...data } = result.structuredContent;
@@ -79,12 +73,10 @@ export function leanSearch(result: CallToolResult, input: { request_id?: string;
     ...(groups ? { groups: list(groups).map(row => without(group(row), ['query'])) } : {}), ...(empty(left) ? {} : { meta: left }) });
 }
 
-// `extract`: the text itself is what was asked for, so only the figures around it go.
 export function leanExtract(result: CallToolResult, mode = 'full'): CallToolResult {
   if (!usable(result) || mode === 'metadata') return result;
   const { evidence_spans: spans, ...row } = without(result.structuredContent, ['elapsed_ms', 'body_expires_at', 'captured_length', 'length', 'creator', 'producer', 'created_at', 'modified_at']);
   if (row.canonical_url && samePage(row.canonical_url, row.url)) delete row.canonical_url;
-  // The text says it better than the description that the page gives of itself.
   if (row.content) for (const name of ['description', 'excerpt', 'extraction_provenance', 'content_format']) delete row[name];
   if (empty(row.meta)) delete row.meta;
   return answer({ ...row, ...(Array.isArray(spans) ? { evidence_ranges: list(spans).map(({ start, end }) => [start, end]) } : {}) });
@@ -102,7 +94,6 @@ function leanRecord(value: Fields): Fields {
     ...(object(value.artifact_span).total === 0 ? { artifact_span: undefined } : {}) };
 }
 
-// What a writer needs next: the record, its revision, whether the text arrived, and the index job.
 function leanReceipt(value: unknown): Fields {
   const receipt = object(value);
   if (!receipt.record_id) return receipt;
@@ -113,7 +104,6 @@ function leanReceipt(value: unknown): Fields {
     .filter(([name, entry]) => name === 'changed' || !empty(entry)));
 }
 
-// `project_memory`: reads of projects and records, and receipts of writes.
 export function leanProjectMemory(result: CallToolResult, input: { action?: string; detail_level?: string }): CallToolResult {
   if (!usable(result) || input.detail_level === 'full') return result;
   const data = result.structuredContent;

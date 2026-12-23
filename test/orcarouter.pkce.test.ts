@@ -42,7 +42,6 @@ describe('PKCE primitives', () => {
     expect(challenge).not.toContain('=');
     expect(challenge).not.toContain('+');
     expect(challenge).not.toContain('/');
-    // Under S256 the challenge is a hash, never the verifier itself.
     expect(challenge).not.toBe(verifier);
   });
 
@@ -51,7 +50,6 @@ describe('PKCE primitives', () => {
     const second = createPkceAttempt(endpoints, { appName: 'Google Surf MCP', callbackUrl: 'http://127.0.0.1:1234/cb' });
     expect(first.verifier).not.toBe(second.verifier);
     expect(first.state).not.toBe(second.state);
-    // 32 random bytes -> 43 base64url chars.
     expect(first.verifier).toHaveLength(43);
     expect(first.challenge).toBe(codeChallenge(first.verifier));
   });
@@ -72,7 +70,6 @@ describe('PKCE primitives', () => {
     expect(url.searchParams.get('app_name')).toBe('Google Surf MCP');
     expect(url.searchParams.get('scope')).toBe('api');
     expect(url.searchParams.get('callback_url')).toBe('http://127.0.0.1:1234/cb');
-    // The verifier must never ride on the URL.
     expect(attempt.authorizeUrl).not.toContain(attempt.verifier);
   });
 
@@ -161,12 +158,6 @@ describe('exchange', () => {
   });
 });
 
-/**
- * A local stand-in for the consent screen plus the exchange endpoint.
- * `browser` plays the part the user's real browser plays: it opens the
- * authorize URL the flow hands out, and the fake consent screen then delivers
- * the code back to the loopback listener.
- */
 async function fakeAuthServer(options: {
   exchangeStatus?: number;
   grantedScope?: string;
@@ -200,8 +191,6 @@ async function fakeAuthServer(options: {
       presented.challenge = url.searchParams.get('code_challenge') ?? '';
       const callback = url.searchParams.get('callback_url') ?? '';
       if (callback.startsWith('http://127.0.0.1:')) {
-        // Approve or deny: deliver to the loopback listener exactly as the real
-        // consent screen would. The code is one-time and short-lived there.
         const query = options.deny
           ? `error=access_denied&state=${encodeURIComponent(presented.state)}`
           : `code=local-one-time-code&state=${encodeURIComponent(presented.state)}`;
@@ -220,7 +209,6 @@ async function fakeAuthServer(options: {
   return { authBase: `http://127.0.0.1:${port}`, close: () => server.close(), presented };
 }
 
-/** Stands in for the user's browser opening the authorize URL. */
 function browser(onAuthorizeUrl: (url: string) => void) {
   return (url: string) => {
     onAuthorizeUrl(url);
@@ -276,7 +264,6 @@ describe('Flow A — loopback redirect end to end', () => {
       expect(result.scope).toBe('api');
       expect(result.scopeDowngraded).toBe(false);
 
-      // The authorize URL went to the auth origin and carried only the challenge.
       expect(urls).toHaveLength(1);
       const authorize = new URL(urls[0]);
       expect(authorize.origin).toBe(fake.authBase);
@@ -286,13 +273,10 @@ describe('Flow A — loopback redirect end to end', () => {
       expect(authorize.searchParams.get('state')).toBe(fake.presented.state);
       expect(authorize.searchParams.get('callback_url')).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/cb$/);
 
-      // The consent screen saw the verifier that hashes to the challenge it was
-      // sent — and the verifier never rode on the authorize URL.
       expect(fake.presented.verifier).toBeTruthy();
       expect(codeChallenge(fake.presented.verifier!)).toBe(fake.presented.challenge);
       expect(urls[0]).not.toContain(fake.presented.verifier!);
 
-      // The key is persisted, so the next launch reuses it.
       expect(loadStoredCredential(env)?.key).toBe(result.key);
     } finally {
       fake.close();
@@ -300,8 +284,6 @@ describe('Flow A — loopback redirect end to end', () => {
   });
 
   it('refuses a code delivered with a state it did not send', async () => {
-    // A hostile page drops a valid-looking code on the loopback listener with a
-    // state the flow never issued.
     const hostile = createServer((req, res) => {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1');
       if (url.pathname !== '/auth') {
@@ -326,7 +308,6 @@ describe('Flow A — loopback redirect end to end', () => {
         resolveEndpoints({ ORCA_BASE_URL: `http://127.0.0.1:${port}` }),
       );
       await expect(failure).rejects.toMatchObject({ code: 'state_mismatch' });
-      // The foreign code was never exchanged and nothing was stored.
       expect(loadStoredCredential(env)).toBeNull();
     } finally {
       hostile.close();
@@ -335,8 +316,6 @@ describe('Flow A — loopback redirect end to end', () => {
 
   it('compares state in a way that rejects any foreign value', () => {
     const attempt = createPkceAttempt(endpoints, { appName: 'Google Surf MCP', callbackUrl: 'oob' });
-    // The state comparison is the only thing between the listener and a code
-    // somebody else's page dropped on it.
     expect(safeEqual('attacker-supplied-state', attempt.state)).toBe(false);
     expect(safeEqual(attempt.state, attempt.state)).toBe(true);
   });
@@ -354,7 +333,6 @@ describe('Flow A — loopback redirect end to end', () => {
         resolveEndpoints({ ORCA_BASE_URL: fake.authBase }),
       );
       await expect(failure).rejects.toMatchObject({ code: 'access_denied' });
-      // A denial is terminal and stores nothing.
       expect(loadStoredCredential(env)).toBeNull();
     } finally {
       fake.close();
@@ -371,7 +349,6 @@ describe('Flow A — loopback redirect end to end', () => {
       const failure = connectLoopback(
         {
           appName: 'Google Surf MCP',
-          // The browser never comes back with a code.
           onAuthorizeUrl: () => {},
           env,
           timeoutMs: 400,
@@ -417,7 +394,6 @@ describe('Flow A — loopback redirect end to end', () => {
         },
         resolveEndpoints({ ORCA_BASE_URL: fake.authBase }),
       );
-      // We asked for "api" and were granted something else.
       expect(result.scope).toBe('connector');
       expect(result.scopeDowngraded).toBe(true);
       expect(loadStoredCredential(env)?.scope).toBe('connector');
@@ -454,7 +430,6 @@ describe('Flow B — out-of-band code', () => {
     expect(url).toBe(`${AUTH}/api/v1/auth/keys`);
     const body = JSON.parse(String(init.body)) as { code: string; code_verifier: string };
     expect(body.code).toBe('code-from-screen');
-    // The verifier is the one that matches the challenge on the authorize URL.
     expect(codeChallenge(body.code_verifier)).toBe(authorize.searchParams.get('code_challenge'));
     expect(urls[0]).not.toContain(body.code_verifier);
   });

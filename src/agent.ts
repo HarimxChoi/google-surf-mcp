@@ -681,7 +681,6 @@ async function runSearchParallelTool(
   const configError = providerConfigError(mode, deps);
   if (configError) return configError;
 
-  // Only the chosen queries wait for Google's answer, by default the first. Queries that were searched before are not sent again.
   const answered = new Set(deps.config.aiAnswer ? input.ai_answer_for ?? [0] : []);
   const known = await Promise.all(queries.map((query, index) => cachedSearch(query, limit, answered.has(index), deps)));
   const open = queries.flatMap((_, index) => known[index] ? [] : [index]);
@@ -1159,7 +1158,6 @@ function readingForm(row: Record<string, unknown>, captured: string, keepLinks =
   };
 }
 
-// PDF text without the spaces of its layout, and the page references moved with it.
 function plainLayout(row: Record<string, unknown>, text: string, refs: DocumentSourceRefs | undefined): { text: string; refs?: DocumentSourceRefs } {
   if (!row.is_pdf && !refs) return { text: text.replace(/\n{3,}/g, '\n\n').trim() };
   const layout = withoutLayoutSpace(text);
@@ -1469,16 +1467,11 @@ export async function healthTool(deps: Deps): Promise<CallToolResult> {
   });
 }
 
-/**
- * OrcaRouter status for `health`. Reports which credential entry point is
- * active and where both origins resolve, without ever echoing the key.
- */
 async function orcaRouterHealth() {
   const endpoints = resolveEndpoints();
   const credential = await resolveCredential();
   return {
     configured: credential !== null,
-    // "api-key" (pasted sk-orca-…) or "pkce" (issued by the connect flow).
     source: credential?.source ?? null,
     scope: credential?.scope ?? null,
     key: credential ? redactKey(credential.key) : null,
@@ -1512,9 +1505,6 @@ function handleError(e: unknown, deps: Deps): CallToolResult {
   return formatToolResponse(null, toErrorInfo(e, { cloudMode: deps.config.cloudMode }));
 }
 
-// Records both the generic tool.error event and, when the error message
-// matches the parser-stale signature thrown by search.ts, an additional
-// parse.stale event for self-healing trigger detection.
 function recordToolError(deps: Deps, tool: string, e: unknown): void {
   const info = toErrorInfo(e, { cloudMode: deps.config.cloudMode });
   deps.tel.record('tool.error', {
@@ -1525,8 +1515,6 @@ function recordToolError(deps: Deps, tool: string, e: unknown): void {
 
   if (info.code === 'PARSER_STALE') {
     const message = e instanceof Error ? e.message : String(e);
-    // Best-effort h3 count extraction; structured signal will follow when
-    // search.ts gains structured error throwing.
     const h3Match = message.match(/(\d+)\s*h3/i);
     deps.tel.record('parse.stale', {
       tool,

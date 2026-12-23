@@ -18,7 +18,6 @@ export interface ResearchServiceOptions {
   vectorThreads?: number;
   vectorBatchSize?: number;
   vectorBackend?: 'hnsw' | 'exhaustive' | 'compact';
-  // Search from indexes in memory; code is found by the words of its functions and gets no vectors.
   fastSearch?: boolean;
   embeddingProvider?: EmbeddingProvider;
   repositoryAuto?: boolean;
@@ -80,7 +79,6 @@ export interface ResearchSearchBatchResult {
 
 export interface ResearchPassiveStatus extends ResearchServiceStatus {
   passive: true;
-  // Stored job counts from the last time the database was open.
   jobs: JobHealth | null;
   observed_at: string;
   process: {

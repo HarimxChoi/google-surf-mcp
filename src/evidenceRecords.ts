@@ -122,7 +122,7 @@ export function evidenceRecords(text: string, sanitize: (value: string) => strin
   try {
     const parsed = parse(text);
     if (parsed && typeof parsed === 'object') return jsonRecords(parsed);
-  } catch { /* Non-JSON output retains its original text structure. */ }
+  } catch {}
   const lines = text.split(/\r?\n/).map((line, index) => ({ line, index })).filter(item => item.line.trim());
   if (lines.length > 1 && lines.every(item => item.line.trimStart().startsWith('{'))) {
     try {
@@ -134,7 +134,7 @@ export function evidenceRecords(text: string, sanitize: (value: string) => strin
           dependencies: record.dependencies.map(id => id + offset) })));
       }
       return records;
-    } catch { /* Mixed or incomplete JSONL remains a plain log. */ }
+    } catch {}
   }
   if (/^#{1,6}\s|^\s*\|.+\||^[^\n]*\|[^\n]*\r?\n[|:\s-]+$/m.test(text)) return markdownRecords(text);
   return undefined;
