@@ -7,10 +7,12 @@
 - Local search over several projects ranks matches of the same kind together by score, and adds what the other projects know about the same paper, address or named entity.
 - `memory compact` cleans and rebuilds the local database in one run without touching the old copy: it drops unused rows, merges repeated facts, deletes failed and outdated jobs, indexes everything that is not indexed yet and builds graphs and search files again.
 - `query_variants` in `search` and `search_parallel`: other wordings of a question for the stored knowledge that `project_id` adds. Google gets only the query.
+- Automatic compaction of a large database from an earlier version when it is not in use, with desktop and tool notices. A request interrupts it, the old copy is kept, and `SURF_RESEARCH_AUTO_COMPACT=false` turns it off.
 - `job requeue`, and job and build state in `doctor`.
 
 ### Fixed
 - `extract` reads an HTML page from the response it already has and opens the browser only when the page needs it (thanks to KoscheiiB, #18 and #19). Pages whose scripts add tables or later fragments still use the browser, and `refresh=true` always does.
+- Open the database again after a power cut when another program got the process ID of the old worker.
 - Close the embedded database after the queries that are on their way; the engine could stop the whole process otherwise.
 - Wait for the data of a page that shows little text before reading it in the browser.
 - `search` and `search_parallel` take stored knowledge from the same indexes as `project_memory_search` instead of building the combined graph of all selected projects, and find code from plain questions. Live pages and stored items now share the results equally.

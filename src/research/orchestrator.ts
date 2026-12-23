@@ -8,6 +8,7 @@ import {
   fuseSearchResponse, localSearchResponse,
 } from './integration.js';
 import { ResearchService } from './service.js';
+import { autoCompactNotice } from './autoCompact.js';
 
 interface SearchArgs {
   query: string;
@@ -82,6 +83,11 @@ function attachResearchContext(
 ): CallToolResult {
   if (!context || result.isError || !result.structuredContent) return result;
   return formatToolResponse({ ...result.structuredContent, research_context: context });
+}
+
+function withNotice(service: ResearchService, result: CallToolResult): CallToolResult {
+  const notice = result.isError || !result.structuredContent ? undefined : autoCompactNotice(service.status().root);
+  return notice ? formatToolResponse({ ...result.structuredContent, meta: { ...result.structuredContent!.meta as Record<string, unknown>, notice } }) : result;
 }
 
 function withWarnings(result: CallToolResult, warnings: Set<string>): CallToolResult {
@@ -228,10 +234,10 @@ export async function runSearchWithResearch(
   );
   if (withMode.isError || !withMode.structuredContent) return withWarnings(withMode, warnings);
   const meta = withMode.structuredContent.meta as Record<string, unknown> | undefined;
-  return withWarnings(attachResearchContext(formatToolResponse({
+  return withNotice(service, withWarnings(attachResearchContext(formatToolResponse({
     ...withMode.structuredContent,
     meta: { ...meta, research_rounds: rounds },
-  }), context), warnings);
+  }), context), warnings));
 }
 
 function parallelLocalResponse(
@@ -373,10 +379,10 @@ export async function runParallelWithResearch(
     });
   }
   const receipt = await captureReceipt(service, 'search_parallel', args, live, warnings);
-  return withWarnings(attachResearchContext(
+  return withNotice(service, withWarnings(attachResearchContext(
     attachRetrievalMode(receipt ? attachReceipt(result, receipt) : result, args.retrieval_mode),
     context,
-  ), warnings);
+  ), warnings));
 }
 
 export async function captureOnly(

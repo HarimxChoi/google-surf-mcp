@@ -10,6 +10,7 @@ import { ResearchService, type ResearchPassiveStatus, type ResearchServiceOption
   type ResearchStatusObservation } from './service.js';
 import { DEFAULT_RESEARCH_QUERY_TIMEOUT_MS } from './limits.js';
 import { queryResponseDeadlineMs, ResearchQueryInterrupted } from './queryControl.js';
+import { currentOwner } from './brokerOwner.js';
 import { embeddedStorageEnvironment } from './resources.js';
 
 export const RESEARCH_BROKER_PROTOCOL = 1;
@@ -148,6 +149,9 @@ export interface ResearchBrokerConfig {
   openTimeoutMs?: number;
   graphCacheMaxBytes?: number;
   workerSoftMemoryBytes?: number;
+  autoCompact?: boolean;
+  autoCompactMinBytes?: number;
+  autoCompactIdleMs?: number;
 }
 
 interface BrokerRequest {
@@ -196,6 +200,10 @@ export interface ResearchBrokerClientOptions {
   readConcurrency?: number;
   processPath?: string;
   workerSoftMemoryBytes?: number;
+  // Off unless the caller asks for it.
+  autoCompact?: boolean;
+  autoCompactMinBytes?: number;
+  autoCompactIdleMs?: number;
 }
 
 function stableConfig(config: ResearchBrokerConfig): ResearchBrokerConfig {
@@ -457,6 +465,9 @@ class ResearchBrokerClient {
         lastError = error;
       }
     }
+    if ((await currentOwner(this.config.root))?.task === 'compact') {
+      throw new Error('the project database is being compacted, which takes a few minutes; try again later. Live web search works meanwhile');
+    }
     throw new Error(`research broker did not start: ${lastError instanceof Error ? lastError.message : String(lastError)}`);
   }
 
@@ -569,6 +580,9 @@ export function createSharedResearchService(
     idleMs: clientOptions.idleMs ?? 60_000,
     readConcurrency: clientOptions.readConcurrency ?? 4,
     workerSoftMemoryBytes: clientOptions.workerSoftMemoryBytes,
+    autoCompact: clientOptions.autoCompact === true,
+    autoCompactMinBytes: clientOptions.autoCompactMinBytes,
+    autoCompactIdleMs: clientOptions.autoCompactIdleMs,
   });
   const client = new ResearchBrokerClient(config, clientOptions.processPath ?? defaultBrokerProcessPath());
   const target = {

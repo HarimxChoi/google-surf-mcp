@@ -1,5 +1,6 @@
 import { readJobHealth } from './jobHealth.js';
 import { buildStatus } from '../runtimeIdentity.js';
+import { autoCompactNotice, readAutoCompact } from './autoCompact.js';
 import type { CallToolResult } from '../response.js';
 import { formatToolResponse, toErrorInfo } from '../response.js';
 import { ResearchQueryInterrupted } from './queryControl.js';
@@ -345,13 +346,14 @@ export async function projectMemorySearchTool(
     );
     const budgeted = budgetRankedResults(compact, resultBudget);
     const results = budgeted.rows;
-    const vectorEnabled = service.status().vector === 'on';
+    const vectorEnabled = service.status().vector === 'on', notice = autoCompactNotice(service.status().root);
     return formatToolResponse({
       query: input.query,
       results,
       elapsed_ms: Date.now() - started,
       meta: {
         provider: 'local',
+        ...(notice ? { notice } : {}),
         project_ids: scope,
         retrieval_lanes: input.filters?.retrieval_lanes ?? ['exact', 'bm25', ...(vectorEnabled ? ['vector'] : []), 'graph'],
         fusion: 'rrf',
@@ -449,6 +451,7 @@ export async function projectMemoryTool(
           ...doctor,
           jobs: readJobHealth(doctor.root) ?? null,
           build: buildStatus(),
+          auto_compact: readAutoCompact(doctor.root) ?? null,
           adapter_process: separateAdapter ? {
             pid: process.pid,
             parent_pid: process.ppid,

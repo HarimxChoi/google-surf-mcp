@@ -47,6 +47,8 @@ export interface Config {
   researchVectorBatchSize: number;
   researchVectorBackend: ResearchVectorBackend;
   researchFastSearch: boolean;
+  researchAutoCompact: boolean;
+  researchAutoCompactMinMb: number;
   researchRepoAuto: boolean;
   researchRepoAutoMaxMb: number;
   researchRepoAutoMaxFiles: number;
@@ -196,6 +198,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     researchVectorBatchSize: parseInt0(env.SURF_RESEARCH_VECTOR_BATCH_SIZE, 8, 1, 32),
     researchVectorBackend: parseResearchVectorBackend(env.SURF_RESEARCH_VECTOR_BACKEND),
     researchFastSearch: parseBool(env.SURF_RESEARCH_FAST_SEARCH, true),
+    researchAutoCompact: parseBool(env.SURF_RESEARCH_AUTO_COMPACT, true),
+    researchAutoCompactMinMb: parseInt0(env.SURF_RESEARCH_AUTO_COMPACT_MIN_MB, 256, 1, 1_000_000),
     researchRepoAuto: parseBool(env.SURF_RESEARCH_REPO_AUTO, true),
     researchRepoAutoMaxMb: parseInt0(env.SURF_RESEARCH_REPO_AUTO_MAX_MB, 20, 1, 500),
     researchRepoAutoMaxFiles: parseInt0(env.SURF_RESEARCH_REPO_AUTO_MAX_FILES, 2_000, 10, 20_000),

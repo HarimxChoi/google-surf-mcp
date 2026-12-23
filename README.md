@@ -130,7 +130,9 @@ Search stored knowledge in one project or several. Exact names, words, meaning, 
 
 Projects stay separate by default. Selected projects can link knowledge using matching DOIs, repository URLs, or explicitly registered aliases; original records are not merged or moved.
 
-When the local database has grown large, stop your MCP clients and run one command. It removes unused rows, old indexes, and failed jobs, merges repeated facts, and builds the search indexes again. The old copy is kept so you can undo it. It needs as much free disk space as the database, and a large database can take an hour.
+A large database from an earlier version is compacted automatically when you are not using it. This removes unused rows, old indexes, and failed jobs, and merges repeated facts. A request interrupts the run, and the old copy is kept so you can undo it. Set `SURF_RESEARCH_AUTO_COMPACT=false` to turn it off.
+
+You can also stop your MCP clients and run it yourself. This builds all search indexes in the same run and can take an hour on a large database:
 
 ```bash
 npx google-surf-mcp daemon drain

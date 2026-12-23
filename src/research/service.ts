@@ -40,6 +40,7 @@ import type {
 } from './contracts.js';
 import { runCodeStructureBatchStream, type CodeSourceInput } from './codeStructure.js';
 import type { RecordId } from 'surrealdb';
+import { readCompactMarker, writeCompactMarker, type CompactMarker } from './compactMarker.js';
 import { cosineSimilarity, embeddingContract, embeddingIndexKey, validateEmbeddingBatch, LocalEmbeddingModel, type EmbeddingProvider } from './dense.js';
 import { embeddedStorageEnvironment, embeddingBatchSize } from './resources.js';
 import { DOCUMENT_CHUNK_CHARS, documentChunks } from './documentChunks.js';
@@ -89,6 +90,16 @@ export interface ResearchServiceOptions {
   openTimeoutMs?: number;
   graphCacheMaxBytes?: number;
 }
+
+interface UpdateTally {
+  records: number;
+  code_projects: number;
+  graphs: number;
+  vectors_without_text_removed: number;
+  jobs: { finished: number; removed: number };
+  failures: Array<{ project_id: string; step: string; error: string }>;
+}
+const newTally = (): UpdateTally => ({ records: 0, code_projects: 0, graphs: 0, vectors_without_text_removed: 0, jobs: { finished: 0, removed: 0 }, failures: [] });
 
 export interface ResearchServiceStatus {
   enabled: boolean;
@@ -1116,7 +1127,10 @@ export class ResearchService {
         for (const project of await this.store.listDirtyProjects()) {
           if (!pendingRebuildProjects.has(project.project_id)) this.scheduleGraph(project.project_id);
         }
+        // After a quick compact run the update below indexes these projects anyway.
+        const update = this.pendingUpdate();
         for (const job of pendingJobs) {
+          if (update.has(job.project_id) && ['retrieval_index', 'rebuild'].includes(job.kind)) continue;
           if (job.kind === 'source_sync' || job.kind === 'bulk_import') {
             this.scheduleProjectOperation(job);
           } else if (job.kind === 'retrieval_index' && job.schema_version === 'catalog-record-v1') {
@@ -1149,12 +1163,13 @@ export class ResearchService {
         }
         for (const project of await this.store.listProjects()) {
           // Projects indexed before function texts existed, or cut off while writing them.
-          if (this.usesFunctionTexts() && project.active_code_snapshot_id
+          if (this.usesFunctionTexts() && project.active_code_snapshot_id && !update.has(project.project_id)
             && project.function_cards_snapshot_id !== project.active_code_snapshot_id) this.scheduleFunctionCards(project.project_id);
           if (project.code_prune_pending && project.active_code_snapshot_id) {
             this.scheduleCodePrune(project.project_id, project.active_code_snapshot_id);
           }
         }
+        this.scheduleUpdate([...update]);
         void this.refreshJobHealth();
       }
     } catch (error) {
@@ -1261,51 +1276,88 @@ export class ResearchService {
     this.recoveredDirtyProjects = true;
     this.state = 'ready';
     await this.store.cancelForgottenJobs();
-    const failures: Array<{ project_id: string; step: string; error: string }> = [];
-    let records = 0, code = 0, graphs = 0, lostVectors = 0;
-    const jobs = { finished: 0, removed: 0 };
+    const tally = newTally();
     for (const project of await this.store.listProjects()) {
-      const id = project.project_id, source = project.active_source_snapshot_id, started = Date.now(), times: string[] = [];
-      const step = async (name: string, run: () => Promise<unknown>): Promise<boolean> => {
-        const at = Date.now();
-        try { await run(); return true; } catch (error) {
-          failures.push({ project_id: id, step: name, error: error instanceof Error ? error.message : String(error) });
-          return false;
-        } finally { if (Date.now() - at > 1_000) times.push(`${name} ${Math.round((Date.now() - at) / 1_000)} s`); }
-      };
-      const codeReady = await step('code', async () => {
-        if (source && !project.active_code_snapshot_id?.startsWith(source)) { await this.materializeCodeStructure(id, source); code++; }
-        else if (this.usesFunctionTexts() && project.active_code_snapshot_id && project.function_cards_snapshot_id !== project.active_code_snapshot_id) {
-          await this.writeFunctionCards(id, project.active_code_snapshot_id, await this.store.listCodeSymbols(id));
-        }
-        // Without fast search the code texts are encoded, which can take hours; that stays a background job.
-        if (this.fast && source) await this.materializeRetrievalIndex(id, 'code');
-      });
-      const failed: string[] = [];
-      const indexed = await step('records', async () => {
-        for (let after: string | undefined; ;) {
-          const page = await this.store.listCatalogAssets(id, { after, limit: 100 });
-          for (const { asset_id } of page) {
-            if (await step(`record ${asset_id}`, async () => {
-              const record = await this.store.getCatalogRecord(id, asset_id);
-              if (record) await this.indexCatalogRecord(record);
-            })) records++; else failed.push(asset_id);
-          }
-          if (page.length < 100) break;
-          after = page[page.length - 1].asset_id;
-        }
-      }) && await step('vectors', async () => { await this.materializeRetrievalIndex(id, 'document'); lostVectors += await this.store.dropLostVectors(id); });
-      if (indexed) {
-        const { finished, removed } = await this.store.settleIndexJobs(id, source, codeReady && this.fast, failed);
-        jobs.finished += finished; jobs.removed += removed;
-      }
-      await this.invalidateGraph(id, false);
-      if (await step('graph', async () => await this.materializeGraph([id]))) graphs++;
+      await this.finishProject(project, tally, log);
       await this.waitForIdle();
-      if (this.fast) await step('search files', async () => await this.buildSearchFiles(id));
-      if (Date.now() - started > 5_000) log(`  ${id.slice(0, 40)}: ${times.join(', ')}`);
+      if (this.fast) await this.buildSearchFiles(project.project_id).catch(error => {
+        tally.failures.push({ project_id: project.project_id, step: 'search files', error: String(error) });
+      });
     }
-    return { records, code_projects: code, graphs, vectors_without_text_removed: lostVectors, old_graphs_removed: await this.store.dropOldGraphs(), jobs, failures };
+    return { ...tally, old_graphs_removed: await this.store.dropOldGraphs() };
+  }
+
+  // Projects that a quick compact run left to be indexed.
+  private pendingUpdate(): Set<string> {
+    const marker = this.store.embedded && this.options.root ? readCompactMarker(this.options.root) : undefined;
+    return new Set(marker?.update_pending ? marker.waiting ?? [] : []);
+  }
+
+  // One project per background job, so that new records and pages are indexed in between.
+  private scheduleUpdate(projectIds: string[]): void {
+    const root = this.options.root, save = (change: (marker: CompactMarker) => Partial<CompactMarker>) => {
+      const marker = readCompactMarker(root)!;
+      writeCompactMarker(root, { ...marker, ...change(marker) });
+    };
+    for (const id of projectIds) this.schedule(async () => {
+      const tries = (readCompactMarker(root)?.tries?.[id] ?? 0) + 1;
+      save(marker => ({ tries: { ...marker.tries, [id]: tries } }));
+      const project = await this.store.getProject(id);
+      // A project that never comes through keeps its jobs for `job requeue`.
+      if (project && project.status !== 'forgotten' && tries <= MAX_STALLED_ATTEMPTS) await this.finishProject(project, newTally());
+      if (!this.drainRequested) save(marker => ({ waiting: marker.waiting?.filter(other => other !== id) }));
+      // A planned stop is not a failed try.
+      else save(marker => ({ tries: { ...marker.tries, [id]: tries - 1 } }));
+    });
+    if (projectIds.length) this.schedule(async () => {
+      if (this.drainRequested || this.pendingUpdate().size) return;
+      await this.store.dropOldGraphs();
+      save(() => ({ update_pending: undefined, waiting: undefined, tries: undefined }));
+    });
+  }
+
+  private async finishProject(project: ProjectRecord, tally: UpdateTally, log: (message: string) => void = () => {}): Promise<void> {
+    const { failures, jobs } = tally;
+    const id = project.project_id, source = project.active_source_snapshot_id, started = Date.now(), times: string[] = [];
+    const step = async (name: string, run: () => Promise<unknown>): Promise<boolean> => {
+      const at = Date.now();
+      try { await run(); return true; } catch (error) {
+        failures.push({ project_id: id, step: name, error: error instanceof Error ? error.message : String(error) });
+        return false;
+      } finally { if (Date.now() - at > 1_000) times.push(`${name} ${Math.round((Date.now() - at) / 1_000)} s`); }
+    };
+    const codeReady = await step('code', async () => {
+      if (source && !project.active_code_snapshot_id?.startsWith(source)) { await this.materializeCodeStructure(id, source); tally.code_projects++; }
+      else if (this.usesFunctionTexts() && project.active_code_snapshot_id && project.function_cards_snapshot_id !== project.active_code_snapshot_id) {
+        await this.writeFunctionCards(id, project.active_code_snapshot_id, await this.store.listCodeSymbols(id));
+      }
+      // Without fast search the code texts are encoded, which can take hours; that stays a background job.
+      if (this.fast && source) await this.materializeRetrievalIndex(id, 'code');
+    });
+    const failed: string[] = [];
+    const indexed = await step('records', async () => {
+      for (let after: string | undefined; ;) {
+        const page = await this.store.listCatalogAssets(id, { after, limit: 100 });
+        for (const { asset_id } of page) {
+          if (this.drainRequested) return;
+          if (await step(`record ${asset_id}`, async () => {
+            const record = await this.store.getCatalogRecord(id, asset_id);
+            if (record) await this.indexCatalogRecord(record);
+          })) tally.records++; else failed.push(asset_id);
+        }
+        if (page.length < 100) break;
+        after = page[page.length - 1].asset_id;
+      }
+    }) && await step('vectors', async () => { await this.materializeRetrievalIndex(id, 'document'); tally.vectors_without_text_removed += await this.store.dropLostVectors(id); });
+    // A drain ends a step early; the next start does this project again.
+    if (this.drainRequested) return;
+    if (indexed) {
+      const { finished, removed } = await this.store.settleIndexJobs(id, source, codeReady && this.fast, failed, new Date(started).toISOString());
+      jobs.finished += finished; jobs.removed += removed;
+    }
+    await this.invalidateGraph(id, false);
+    if (await step('graph', async () => await this.materializeGraph([id]))) tally.graphs++;
+    if (Date.now() - started > 5_000) log(`  ${id.slice(0, 40)}: ${times.join(', ')}`);
   }
 
   // Runs every fast search once, which writes the indexes of larger projects to disk.

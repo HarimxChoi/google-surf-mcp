@@ -1,3 +1,4 @@
+import { readAutoCompact } from './research/autoCompact.js';
 import { readJobHealth } from './research/jobHealth.js';
 import { buildStatus } from './runtimeIdentity.js';
 import { readFile } from 'node:fs/promises';
@@ -59,7 +60,8 @@ export async function runResearchCli(args: string[]): Promise<void> {
     const [group, command] = args;
     let result: unknown;
     if (group === 'doctor') {
-      result = { ...await service.peekStatus(), jobs: readJobHealth(config.researchRoot) ?? null, build: buildStatus() };
+      result = { ...await service.peekStatus(), jobs: readJobHealth(config.researchRoot) ?? null, build: buildStatus(),
+        auto_compact: readAutoCompact(config.researchRoot) ?? null };
     } else if (group === 'daemon' && command === 'start') {
       result = await service.passiveStatus();
     } else if (group === 'daemon' && command === 'drain') {

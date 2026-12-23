@@ -28,6 +28,8 @@ Environment variables, embedded resource budgets, and optional OrcaRouter repair
 | `SURF_RESEARCH_VECTOR_BATCH_SIZE` | `8` | inference microbatch size, clamped to 1-32; generated embeddings are checkpointed after each batch |
 | `SURF_RESEARCH_VECTOR_BACKEND` | `hnsw` | vector representation: `hnsw`, content-deduplicated `compact`, or bounded `exhaustive` |
 | `SURF_RESEARCH_FAST_SEARCH` | `true` | local search uses indexes in memory: words of documents, records and functions, and an exact comparison of all document vectors. Code is found by its words and gets no vectors, which removes most of the indexing time. Copies of the indexes are kept in `search-cache/` inside the data directory and can be deleted at any time. Remote databases keep the database search. `false` returns to the database search: after `memory compact` its indexes are built again in the background, and the vectors of code with the next index run of each project. |
+| `SURF_RESEARCH_AUTO_COMPACT` | `true` | compacts a large local database once by itself, when it has not been used for five minutes; see [automatic compaction](operations.md#automatic-compaction). `false` turns off the run and its notices. |
+| `SURF_RESEARCH_AUTO_COMPACT_MIN_MB` | `256` | smallest database that is compacted automatically |
 | `SURF_RESEARCH_REPO_AUTO` | `true` | automatically sparse-index at most one small, relevant GitHub repository per search call |
 | `SURF_RESEARCH_REPO_AUTO_MAX_MB` | `20` | maximum searchable source-text size for automatic GitHub indexing; assets are excluded |
 | `SURF_RESEARCH_REPO_AUTO_MAX_FILES` | `2000` | maximum searchable source file count for automatic GitHub indexing |

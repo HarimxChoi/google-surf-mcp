@@ -1842,11 +1842,11 @@ export class ResearchStore {
 
   // Compact only: the current text of every record and page of the project is indexed now. Waiting jobs are done; failed,
   // cancelled and outdated ones have nothing left to tell and are deleted. Jobs that name a failed record stay as they are.
-  async settleIndexJobs(projectId: string, sourceSnapshotId: string | undefined, codeReady: boolean, failedRecords: string[]): Promise<{ finished: number; removed: number }> {
+  async settleIndexJobs(projectId: string, sourceSnapshotId: string | undefined, codeReady: boolean, failedRecords: string[], before = '9999'): Promise<{ finished: number; removed: number }> {
     const db = await this.open(), now = new Date().toISOString(), failed = new Set(failedRecords);
     const [jobs] = await db.query<[Array<Pick<KnowledgeJobRecord, 'job_id' | 'kind' | 'status' | 'schema_version' | 'source_hash' | 'affected_source_ids'> & { id: RecordId }>]>(
       `SELECT id, job_id, kind, status, schema_version, source_hash, affected_source_ids FROM knowledge_job
-       WHERE project_id = $project_id AND status != 'done'`, { project_id: projectId },
+       WHERE project_id = $project_id AND status != 'done' AND created_at < $before`, { project_id: projectId, before },
     ).collect();
     const done: RecordId[] = [], removed: RecordId[] = [], finished = new Set<string>();
     for (const job of jobs) {

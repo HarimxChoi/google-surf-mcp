@@ -1,6 +1,8 @@
-import { readFile, rm } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Socket } from 'node:net';
 import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   RESEARCH_BROKER_CONTROL_METHODS,
   RESEARCH_BROKER_METHODS,
@@ -12,10 +14,12 @@ import {
   researchBrokerTokenPath,
   type ResearchBrokerConfig,
 } from './broker.js';
-import { acquireOwner, releaseOwner } from './brokerOwner.js';
+import { AUTO_COMPACT_IDLE_MS, autoCompactDue } from './autoCompact.js';
+import { acquireOwner, currentOwner, releaseOwner, yieldRequestPath } from './brokerOwner.js';
 import { ResearchService } from './service.js';
 import { ResearchQueryInterrupted } from './queryControl.js';
 import { embeddedStorageEnvironment } from './resources.js';
+import { completeSwap } from './storeCompact.js';
 import {
   MAX_RESEARCH_QUERY_TIMEOUT_MS,
   MIN_RESEARCH_QUERY_TIMEOUT_MS,
@@ -53,9 +57,21 @@ function parseConfig(): ResearchBrokerConfig {
 const config = parseConfig();
 if (config.storageEnvironment) Object.assign(process.env, embeddedStorageEnvironment(config.storageEnvironment));
 process.title = 'google-surf-research-broker';
-const acquiredOwnership = await acquireOwner(config.root);
+let acquiredOwnership = await acquireOwner(config.root);
+if (!acquiredOwnership) {
+  const owner = await currentOwner(config.root);
+  if (owner?.task === 'compact' && owner.yields) {
+    await writeFile(yieldRequestPath(config.root), '');
+    for (let n = 0; n < 90 && !acquiredOwnership; n++) {
+      await new Promise(done => setTimeout(done, 100));
+      acquiredOwnership = await acquireOwner(config.root);
+    }
+  }
+}
 if (!acquiredOwnership) process.exit(0);
 const ownership = acquiredOwnership!;
+// Before anything can open the store.
+await completeSwap(config.root);
 
 const token = (await readFile(researchBrokerTokenPath(config.root), 'utf8')).trim();
 const configHash = researchBrokerConfigHash(config);
@@ -70,6 +86,7 @@ const coalescedReads = new Set([
 ]);
 let idleTimer: ReturnType<typeof setTimeout> | undefined;
 let idleDeadline: number | undefined;
+const compactIdleMs = config.autoCompactIdleMs ?? AUTO_COMPACT_IDLE_MS;
 let writeTail: Promise<unknown> = Promise.resolve();
 let activeReads = 0;
 const readWaiters: Array<() => void> = [];
@@ -86,6 +103,8 @@ const requestControllers = new Map<string, {
   coalescedKey?: string;
 }>();
 let stopping = false;
+let compactDue = await autoCompactDue(config).catch(() => undefined) !== undefined;
+let lastRequestAt = Date.now();
 let activeRequests = 0;
 let acceptedRequests = 0;
 let completedRequests = 0;
@@ -266,6 +285,8 @@ async function handle(socket: Socket, line: string): Promise<void> {
     if (!RESEARCH_BROKER_METHODS.has(request.method)) throw new Error('invalid research broker request');
     acceptedRequests++;
     accepted = true;
+    if (request.method !== 'passiveStatus') lastRequestAt = Date.now();
+    if (request.method === 'requestDrain') compactDue = false;
     controller = new AbortController();
     requestControllers.set(request.id, {
       controller,
@@ -330,12 +351,24 @@ function scheduleIdle(workCompleted = false): void {
       scheduleIdle();
       return;
     }
-    void stop();
+    void stop(compactDue);
   }, Math.max(0, deadline - Date.now()));
   idleTimer.unref();
 }
 
-async function stop(): Promise<void> {
+// Runs after this process, because the engine keeps the files of the store until its process ends. It waits for the rest of the idle time.
+function startCompact(): void {
+  const child = spawn(process.execPath, [fileURLToPath(new URL('./autoCompactProcess.js', import.meta.url))], {
+    detached: true, windowsHide: true, stdio: 'ignore',
+    env: { ...process.env, SURF_PROCESS_CLASS: 'research-compact', SURF_PARENT_PID: String(process.pid),
+      SURF_COMPACT_NOT_BEFORE: String(lastRequestAt + compactIdleMs),
+      SURF_RESEARCH_BROKER_CONFIG: Buffer.from(JSON.stringify(config)).toString('base64url') },
+  });
+  child.once('error', () => {});
+  child.unref();
+}
+
+async function stop(compact = false): Promise<void> {
   if (stopping) return;
   stopping = true;
   // Native shutdown must not leave a live owner after its listener has closed.
@@ -352,6 +385,7 @@ async function stop(): Promise<void> {
     await service.close();
     if (process.platform !== 'win32' && process.platform !== 'linux') await rm(endpoint, { force: true });
     await releaseOwner(ownership.directory, ownership.owner);
+    if (compact) startCompact();
     clearTimeout(deadline);
     process.exit(0);
   } catch (error) {
@@ -401,8 +435,14 @@ server.on('error', async () => {
   process.exit(1);
 });
 const memoryTimer = setInterval(() => {
-  if (stopping || !config.workerSoftMemoryBytes) return;
+  if (stopping) return;
   const status = service.status();
+  // Background work of a store that is about to be compacted is not worth finishing first.
+  if (compactDue && Date.now() - lastRequestAt >= compactIdleMs && !activeRequests && !status.drain_requested) {
+    void service.requestDrain().then(() => scheduleIdle());
+    return;
+  }
+  if (!config.workerSoftMemoryBytes) { if (status.drain_requested) scheduleIdle(); return; }
   if (process.memoryUsage.rss() >= config.workerSoftMemoryBytes) {
     if (!status.drain_requested && (status.background_jobs || status.scheduled_graph_jobs)) void service.requestDrain();
   } else if (!status.drain_requested) return;

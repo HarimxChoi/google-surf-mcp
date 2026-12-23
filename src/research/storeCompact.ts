@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFile, link, lstat, mkdir, open, readdir, rename, rm, stat, statfs, symlink, unlink, writeFile } from 'node:fs/promises';
+import { copyFile, link, lstat, mkdir, open, readdir, readFile, rename, rm, stat, statfs, symlink, unlink, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
+import { constants, setPriority } from 'node:os';
 import { gzipSync } from 'node:zlib';
 import { Table, type RecordId, type Surreal } from 'surrealdb';
 import { acquireOwner, releaseOwner } from './brokerOwner.js';
@@ -21,9 +22,20 @@ export interface CompactOptions {
   // Arguments for a new Node process that calls runCompactStage on the same store.
   stageCommand: string[];
   log?: (message: string) => void;
+  // Only cleans and copies, which takes minutes; the service then indexes the projects in the background.
+  quick?: boolean;
+  // Stops the run before the swap and leaves the store as it was.
+  signal?: AbortSignal;
+  yields?: boolean;
 }
 
-interface StageResult { steps: Record<string, unknown> }
+export class CompactStopped extends Error {}
+export class StoreInUse extends Error {}
+
+// The new store is a fraction of the old one, which nobody knows before the copy. The run stops before the drive is full.
+const MIN_FREE_BYTES = 2e9;
+
+interface StageResult { steps: Record<string, unknown>; waiting?: string[] }
 
 export interface CompactReport {
   bytes_before: number;
@@ -44,10 +56,15 @@ async function files(directory: string): Promise<Array<{ path: string; bytes: nu
 
 const total = (rows: Array<{ bytes: number }>): number => rows.reduce((sum, row) => sum + row.bytes, 0);
 
-async function requireSpace(path: string, bytes: number, purpose: string): Promise<void> {
-  const disk = await statfs(path), free = disk.bavail * disk.bsize;
+async function freeBytes(path: string): Promise<number> {
+  const disk = await statfs(path);
+  return disk.bavail * disk.bsize;
+}
+
+async function requireSpace(path: string, bytes: number): Promise<void> {
+  const free = await freeBytes(path);
   if (free < bytes) {
-    throw new Error(`compact needs ${(bytes / 1e9).toFixed(1)} GB free for ${purpose} on the drive of ${path}; ${(free / 1e9).toFixed(1)} GB is free`);
+    throw new Error(`compact needs ${(bytes / 1e9).toFixed(1)} GB free on the drive of ${path}; ${(free / 1e9).toFixed(1)} GB is free`);
   }
 }
 
@@ -260,7 +277,7 @@ async function linkGraphs(root: string, work: string): Promise<void> {
 }
 
 // Runs in a process of its own: the engine reads its settings only when a store opens and keeps the files until it exits.
-export async function runCompactStage(options: ResearchServiceOptions, log: (message: string) => void): Promise<StageResult> {
+export async function runCompactStage(options: ResearchServiceOptions, log: (message: string) => void, quick = false): Promise<StageResult> {
   Object.assign(process.env, {
     // Waiting for the disk after each small commit takes hours on a hard disk. The files are flushed before they are used.
     SURREAL_DATASTORE_SYNC_DATA: 'never', SURREAL_ROCKSDB_ENABLE_BLOB_GC: 'false', SURREAL_ROCKSDB_BLOB_COMPRESSION_TYPE: 'zstd',
@@ -294,14 +311,18 @@ export async function runCompactStage(options: ResearchServiceOptions, log: (mes
     await step('documents', 'reconnecting documents to their current version', () => relinkDocuments(db));
     const merged = await step('facts', 'merging facts that were recorded more than once', () => mergeFacts(db, work));
     await step('vectors', 'checking and relabeling old vectors', () => service.relabelStaleVectors());
-    await step('update', 'bringing the indexes and graphs of every project up to date', () => service.finishIndexes(log));
+    // Projects used last are indexed first; the inbox holds everything without a project and takes longest.
+    const waiting = quick ? (await store.listProjects()).filter(project => project.status !== 'forgotten')
+      .sort((a, b) => Number(a.project_id === 'inbox') - Number(b.project_id === 'inbox') || (a.updated_at < b.updated_at ? 1 : -1))
+      .map(project => project.project_id) : undefined;
+    if (!quick) await step('update', 'bringing the indexes and graphs of every project up to date', () => service.finishIndexes(log));
     await step('jobs', 'archiving source lists of finished jobs', () => archiveJobSources(db, work));
     if (definitions.length) await step('indexes', 'building the graph and vector indexes', () => buildIndexes(db, definitions));
     const after = await tableCounts(db), expected: Record<string, number> = { ...rows,
       assertion: rows.assertion - merged.facts_merged, evidence: rows.evidence - merged.evidence_merged };
     const changed = Object.keys(after).filter(table => after[table] !== expected[table]);
     if (changed.length) throw new Error(`row counts differ in ${changed.map(table => `${table} (${expected[table]} -> ${after[table]})`).join(', ')}`);
-    return { steps };
+    return { steps, waiting };
   } finally {
     await Promise.race([Promise.allSettled([service.close(), old.close()]), new Promise(done => setTimeout(done, 5 * 60_000).unref())]);
     clearInterval(keepAlive);
@@ -309,33 +330,64 @@ export async function runCompactStage(options: ResearchServiceOptions, log: (mes
 }
 
 // `command` starts a process that calls runCompactStage and prints the result as JSON.
-async function stageProcess(command: string[], log: (message: string) => void): Promise<StageResult> {
+async function stageProcess(root: string, command: string[], log: (message: string) => void, signal?: AbortSignal, background = false): Promise<StageResult> {
+  if (signal?.aborted) throw new CompactStopped('compact stopped before it began');
   const child = spawn(process.execPath, command, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
   let output = '', errors = '';
   child.stdout.on('data', chunk => { output += chunk; });
   createInterface({ input: child.stderr }).on('line', line => { errors = `${errors}${line}\n`.slice(-2_000); log(line); });
-  const [code, signal] = await once(child, 'close') as [number | null, string | null];
-  if (code !== 0) throw new Error(`compact stopped, the store was left as it was: exit ${signal ?? code}\n${errors}`);
+  if (background && child.pid) try { setPriority(child.pid, constants.priority.PRIORITY_BELOW_NORMAL); } catch {}
+  const stop = () => { child.kill('SIGKILL'); };
+  signal?.addEventListener('abort', stop, { once: true });
+  let full = false;
+  const watch = setInterval(() => void freeBytes(root).then(free => { if (free < MIN_FREE_BYTES) { full = true; stop(); } }, () => {}), 2_000);
+  const [code, killed] = await once(child, 'close') as [number | null, string | null];
+  clearInterval(watch);
+  signal?.removeEventListener('abort', stop);
+  if (full) throw new Error(`compact stopped, the store was left as it was: less than ${MIN_FREE_BYTES / 1e9} GB is free on the drive of ${root}`);
+  if (signal?.aborted) throw new CompactStopped('compact stopped, the store was left as it was');
+  if (code !== 0) throw new Error(`compact stopped, the store was left as it was: exit ${killed ?? code}\n${errors}`);
   return JSON.parse(output) as StageResult;
+}
+
+// Written before the finished store is swapped in. After a power cut during the swap the next owner of the store completes it;
+// it would otherwise start with an empty store.
+const swapFile = (root: string): string => join(root, 'compact-swap.json');
+const exists = async (path: string): Promise<boolean> => await stat(path).then(() => true, () => false);
+
+export async function completeSwap(root: string): Promise<boolean> {
+  const old = await readFile(swapFile(root), 'utf8').then(text => (JSON.parse(text) as { old: string }).old, () => undefined);
+  if (!old) return false;
+  const work = join(root, WORK_DIRECTORY);
+  for (const name of ['graphs', 'surreal']) {
+    if (!await exists(join(work, name))) continue;
+    // A program without this check may have made an empty store meanwhile.
+    if (await exists(join(root, name))) await rename(join(root, name), join(old, await exists(join(old, name)) ? `${name}-${Date.now()}` : name));
+    await rename(join(work, name), join(root, name));
+  }
+  await rm(swapFile(root), { force: true });
+  await rm(join(root, 'search-cache'), { recursive: true, force: true });
+  return true;
 }
 
 export async function compactStore(options: ResearchServiceOptions, compact: CompactOptions): Promise<CompactReport> {
   if (options.endpoint) throw new Error('compact works on the local embedded store only');
   const root = resolve(options.root), store = join(root, 'surreal'), work = join(root, WORK_DIRECTORY), started = performance.now();
-  const before = await files(store);
-  if (!before.length) throw new Error(`no store found in ${root}`);
-  const ownership = await acquireOwner(root);
-  if (!ownership) throw new Error('the research service is using this store; stop its clients, run `google-surf-mcp daemon drain`, then retry');
+  if (!(await files(store)).length && !await exists(swapFile(root))) throw new Error(`no store found in ${root}`);
+  const ownership = await acquireOwner(root, { task: 'compact', yields: compact.yields });
+  if (!ownership) throw new StoreInUse('the research service is using this store; stop its clients, run `google-surf-mcp daemon drain`, then retry');
   try {
-    await requireSpace(root, total(before), 'the new store');
-    await removeWork(work);
+    await completeSwap(root);
+    const before = await files(store);
+    await requireSpace(root, total(before) / 4 + MIN_FREE_BYTES);
+    for (const name of await readdir(root)) if (name.startsWith(WORK_DIRECTORY)) await removeWork(join(root, name));
     await mkdir(work);
     // Files are only added to the archive, so both stores share it.
     await mkdir(join(root, 'archive'), { recursive: true });
     await symlink(join(root, 'archive'), join(work, 'archive'), 'junction');
     await linkGraphs(root, work);
-    const { steps } = await stageProcess(compact.stageCommand, compact.log ?? (() => {}));
-    writeCompactMarker(work);
+    const { steps, waiting } = await stageProcess(root, compact.stageCommand, compact.log ?? (() => {}), compact.signal, compact.quick);
+    writeCompactMarker(work, waiting ? { update_pending: true, waiting } : {});
     const made = await files(join(work, 'surreal'));
     for (const { path } of [...made, ...await files(join(work, 'graphs'))]) {
       const file = await open(path, 'r+');
@@ -344,6 +396,7 @@ export async function compactStore(options: ResearchServiceOptions, compact: Com
     const old = join(root, `before-compact-${new Date().toISOString().replace(/[:.]/g, '-')}`), moved: Array<[string, string]> = [];
     await mkdir(old);
     await mkdir(join(root, 'graphs'), { recursive: true });
+    await writeFile(swapFile(root), JSON.stringify({ old }), { flush: true });
     try {
       for (const name of ['graphs', 'surreal']) for (const [from, to] of [[join(root, name), join(old, name)], [join(work, name), join(root, name)]]) {
         await rename(from, to);
@@ -351,12 +404,20 @@ export async function compactStore(options: ResearchServiceOptions, compact: Com
       }
     } catch (error) {
       for (const [from, to] of moved) await rename(to, from);
+      await rm(swapFile(root), { force: true });
       throw error;
     }
+    await rm(swapFile(root), { force: true });
     // Only a copy of what the store holds; without it the first search of a project builds it again.
     await rm(join(root, 'search-cache'), { recursive: true, force: true }).then(() => rename(join(work, 'search-cache'), join(root, 'search-cache'))).catch(() => {});
     await removeWork(work);
     return { bytes_before: total(before), bytes_after: total(made), elapsed_ms: Math.round(performance.now() - started), old_store: old, steps };
+  } catch (error) {
+    // Somebody waits for the store, and deleting the unfinished copy can take a while.
+    await releaseOwner(ownership.directory, ownership.owner);
+    const left = `${work}-${ownership.owner.owner_id}`;
+    await rename(work, left).then(() => removeWork(left)).catch(() => {});
+    throw error;
   } finally {
     await releaseOwner(ownership.directory, ownership.owner);
   }

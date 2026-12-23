@@ -70,9 +70,23 @@ npx google-surf-mcp job requeue --status cancelled --apply
 
 The first command only lists what would be queued again. `--status failed` and `--project <id>` narrow it.
 
+### Automatic compaction
+
+A database from an earlier version is compacted once without a command. Desktop and tool notices say when it is planned, finished or not possible.
+
+- It starts when the database has not been used for five minutes, and only copies and cleans the rows. The projects are then indexed in the background while you work, and search says so when code is still missing.
+- A request stops the run, and the old database answers it. After three stopped runs, or when the computer was turned off during one, the next run goes through to the end. During that one, stored knowledge is not available for a few minutes and pages found by a web search are not saved; web search itself works.
+- It needs free disk space of about a quarter of the database plus 2 GB, and stops before the drive is full. After an error it tries again, at first a day later and then once a week, until a run has finished. `doctor` shows the state under `auto_compact`.
+- If the computer is turned off, the next start continues: an unfinished copy is made again, a swap is completed, and the remaining projects are indexed.
+- It runs once per database. After that the database is yours to manage: nothing is compacted again without `memory compact`, not even an old copy that you put back. New databases need no run.
+- The old database stays in `before-compact-<time>` until you delete it.
+- Restart every app that uses Google Surf after the update. A process of an earlier version builds the old indexes again when it opens the database.
+
+Set `SURF_RESEARCH_AUTO_COMPACT=false` to turn it off. Remote databases and `SURF_RESEARCH_FAST_SEARCH=false` are never compacted automatically.
+
 ### Compact the store
 
-`memory compact` cleans, indexes and shrinks the local database in one run; nothing else has to be run before or after it. It opens the store itself, so stop MCP clients and drain the broker first; it refuses a store that is in use.
+`memory compact` does the whole work at once, with the indexes. It cleans, indexes and shrinks the local database in one run; nothing else has to be run before or after it. It opens the store itself, so stop MCP clients and drain the broker first; it refuses a store that is in use.
 
 ```powershell
 npx google-surf-mcp daemon drain --json
@@ -90,7 +104,7 @@ In one run it:
 
 A project that fails in step 5 or 6 is listed under `failures` in the report; its data is kept and its jobs continue at the next start. Without fast search the database indexes are built again too, and the vectors of new code are left to the background jobs, because they can take hours.
 
-The new store is built next to the old one and swapped in at the very end, so a run that stops halfway leaves the old store as it was. The drive needs as much free space as the store. The old store and its graphs stay in `before-compact-<time>` inside the data directory: to undo the run, stop the clients and move `surreal` and `graphs` from there back into the data directory; delete the folder once you no longer need it. Tables that are not indexes must hold the same rows as before, apart from the merged facts; otherwise the run fails before the swap.
+The new store is built next to the old one and swapped in at the very end, so a run that stops halfway leaves the old store as it was. The run needs free space of about a quarter of the store plus 2 GB, and stops before the drive is full. The old store and its graphs stay in `before-compact-<time>` inside the data directory: to undo the run, stop the clients and move `surreal` and `graphs` from there back into the data directory; delete the folder once you no longer need it. Tables that are not indexes must hold the same rows as before, apart from the merged facts; otherwise the run fails before the swap.
 
 ## Troubleshooting
 

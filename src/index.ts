@@ -299,6 +299,8 @@ const researchService = createSharedResearchService({
   graphCacheMaxBytes: baseDeps.config.researchGraphCacheMaxMb * 1024 * 1024,
 }, {
   idleMs: baseDeps.config.researchBrokerIdleMs,
+  autoCompact: baseDeps.config.researchAutoCompact,
+  autoCompactMinBytes: baseDeps.config.researchAutoCompactMinMb * 1e6,
   readConcurrency: baseDeps.config.researchReadConcurrency,
   workerSoftMemoryBytes: baseDeps.config.researchWorkerSoftMemoryMb * 1024 * 1024,
 });
