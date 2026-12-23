@@ -247,7 +247,7 @@ export abstract class ServiceSearch extends ServiceRerank {
     const withGraph = plan.lanes.has('graph');
     try {
       found.words = await this.laneBudget('bm25', filters, async () => this.fast
-        ? await this.memoryWordLists(projectIds, wordTexts, candidateLimit, filters, run.signal, standard || withGraph)
+        ? await this.memoryWordLists(projectIds, wordTexts, candidateLimit, filters, run.signal, standard || withGraph, !plan.translated)
         : await this.databaseWordLists(projectIds, wordTexts, candidateLimit, withGraph && graphProjects.length === 1 ? graphProjects[0] : undefined, filters, run.signal));
       if (standard && projectIds.length > 1) found.linked = await this.laneBudget('graph', filters,
         () => this.linkedHits(projectIds, found.words[GRAPH_WORDS], candidateLimit, filters, run.signal));

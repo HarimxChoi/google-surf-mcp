@@ -9,10 +9,10 @@ import { ServiceGraphSearch } from './searchGraph.js';
 export abstract class ServiceWordSearch extends ServiceGraphSearch {
   // All wordings of a question in one project before the next, because the indexes of several large projects do not fit in memory together.
   // The result has one list per wording and kind of content, best score first; a list per project would give every project the same weight.
-  protected async memoryWordLists(projectIds: string[], texts: string[], limit: number, filters: ResearchSearchFilters | undefined, signal: AbortSignal, withGraph: boolean): Promise<LocalSearchHit[][]> {
+  protected async memoryWordLists(projectIds: string[], texts: string[], limit: number, filters: ResearchSearchFilters | undefined, signal: AbortSignal, withGraph: boolean, english: boolean): Promise<LocalSearchHit[][]> {
     const found = await mapConcurrent(projectIds, 2, async projectId => {
       const lists: LocalSearchHit[][] = [];
-      for (const text of texts) lists.push(...await this.projectWords(projectId, queryWords(text), limit, filters, signal, withGraph));
+      for (const text of texts) lists.push(...await this.projectWords(projectId, queryWords(text, 14, english), limit, filters, signal, withGraph));
       return lists;
     });
     return found[0].map((_, index) => byScore(found.map(lists => lists[index]), limit));

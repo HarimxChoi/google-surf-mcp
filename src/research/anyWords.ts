@@ -1,3 +1,4 @@
+import { englishWords } from './koreanTerms.js';
 import { tokens, WordTable } from './wordTable.js';
 
 // Partial keyword matching: every content word is looked up on its own and the BM25 scores are summed,
@@ -15,16 +16,27 @@ function forms(word: string): string[] {
     if (word.length > 5 && word.endsWith('ing')) out.push(word.slice(0, -3), `${word.slice(0, -3)}e`);
     if (word.length > 4 && word.endsWith('ed')) out.push(word.slice(0, -2), word.slice(0, -1));
   } else if (/^[가-힣]{3,}$/u.test(word) && PARTICLE.test(word)) out.push(word.replace(PARTICLE, ''));
+  else {
+    // An English word with a Korean ending, as in "GPU에서".
+    const foreign = /^([a-z\d]+)[가-힣]+$/u.exec(word)?.[1];
+    if (foreign) out.push(...forms(foreign));
+  }
   return [...new Set(out)].filter(form => form.length > 1);
 }
 
 // One entry per content word, holding the spellings that count as that word.
-export function queryWords(query: string, limit = 14): string[][] {
+// `english` lets a Korean word also match its English translations.
+export function queryWords(query: string, limit = 14, english = false): string[][] {
   // A single term is an exact lookup (an identifier, a file name): all of its parts must match.
   const single = query.trim();
   if (single && !/\s/.test(single) && !(/^\p{L}+$/u.test(single) && !/\p{Ll}\p{Lu}/u.test(single))) return [[single]];
   const words = query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-  return [...new Set(words)].filter(word => word.length > 1 && !STOP.has(word)).slice(0, limit).map(forms);
+  const chosen = [...new Set(words)].filter(word => word.length > 1 && !STOP.has(word)).slice(0, limit);
+  if (!english) return chosen.map(forms);
+  return chosen.flatMap(word => {
+    const [first = [], ...others] = englishWords(word);
+    return [[...forms(word), ...first], ...others];
+  });
 }
 
 export async function mapLimited<T, R>(items: T[], size: number, run: (item: T) => Promise<R>): Promise<R[]> {

@@ -1,6 +1,7 @@
 import { readJobHealth } from './jobHealth.js';
 import { buildStatus } from '../runtimeIdentity.js';
 import { autoCompactNotice, readAutoCompact } from './autoCompact.js';
+import { wordingHint } from './service/queries.js';
 import type { CallToolResult } from '../response.js';
 import { formatToolResponse, toErrorInfo } from '../response.js';
 import { ResearchQueryInterrupted } from './queryControl.js';
@@ -255,6 +256,7 @@ export async function projectMemorySearchTool(
         groups.length,
         new Set(groups.flatMap((group) => group.results.map((hit) => hit.source_family))).size,
       );
+      const hint = wordingHint(input.queries);
       const groupBudget = Math.max(1, Math.floor(resultBudget / groups.length));
       const compactGroups = groups.map((group) => {
         const compact = compactRankedResults(group.query, group.results.map((hit) => ({
@@ -296,6 +298,7 @@ export async function projectMemorySearchTool(
           provider: 'local',
           project_ids: scope,
           grouped: true,
+          ...(hint ? { search_hint: hint } : {}),
           query_count: compactGroups.length,
           query_execution: 'single_broker_request',
           response_budget_bytes: resultBudget,
@@ -346,7 +349,7 @@ export async function projectMemorySearchTool(
     );
     const budgeted = budgetRankedResults(compact, resultBudget);
     const results = budgeted.rows;
-    const vectorEnabled = service.status().vector === 'on', notice = autoCompactNotice(service.status().root);
+    const vectorEnabled = service.status().vector === 'on', notice = autoCompactNotice(service.status().root), hint = wordingHint([{ query: input.query!, query_variants: input.query_variants }]);
     return formatToolResponse({
       query: input.query,
       results,
@@ -354,6 +357,7 @@ export async function projectMemorySearchTool(
       meta: {
         provider: 'local',
         ...(notice ? { notice } : {}),
+        ...(hint ? { search_hint: hint } : {}),
         project_ids: scope,
         retrieval_lanes: input.filters?.retrieval_lanes ?? ['exact', 'bm25', ...(vectorEnabled ? ['vector'] : []), 'graph'],
         fusion: 'rrf',

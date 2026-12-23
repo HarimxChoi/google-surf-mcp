@@ -18,6 +18,17 @@ describe('partial word matching', () => {
   it('adds simple English endings and Korean particles as alternative spellings', () => {
     expect(queryWords('weights')[0]).toContain('weight');
     expect(queryWords('예산을')[0]).toEqual(['예산을', '예산']);
+    expect(queryWords('GPU에서 돌린 weights를')).toEqual([['gpu에서', 'gpu'], ['돌린'], ['weights를', 'weights', 'weight']]);
+  });
+
+  it('finds English text for a Korean question when asked to', () => {
+    const rows = ['restores the rotated matrix', 'splits a file', 'unrelated'], index = new WordIndex(rows.length, row => rows[row]);
+    const find = (query: string, english: boolean) => index.search(queryWords(query, 14, english), 5).map(hit => hit.row);
+    expect(find('행렬을 되돌리는 함수', true)).toEqual([0]);
+    expect(find('파일 분할', true)).toEqual([1]);
+    expect(find('행렬을 되돌리는 함수', false)).toEqual([]);
+    expect(queryWords('정답행렬을', 14, true)).toEqual([expect.arrayContaining(['정답행렬을', 'answer']), expect.arrayContaining(['matrix'])]);
+    expect(queryWords('restore the matrix', 14, true)).toEqual(queryWords('restore the matrix'));
   });
 
   it('sums over words but counts one word once', () => {

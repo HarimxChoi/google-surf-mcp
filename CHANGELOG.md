@@ -9,10 +9,13 @@
 - `query_variants` in `search` and `search_parallel`: other wordings of a question for the stored knowledge that `project_id` adds. Google gets only the query.
 - Automatic compaction of a large database from an earlier version when it is not in use, with desktop and tool notices. A request interrupts it, the old copy is kept, and `SURF_RESEARCH_AUTO_COMPACT=false` turns it off.
 - `job requeue`, and job and build state in `doctor`.
+- A Korean question also finds English text and code: its words are looked up in a built-in list of about 900 technical terms when no English wording is given.
+- `meta.search_hint` asks for an English wording when a question in another script comes without one.
 
 ### Fixed
 - The first search of a large project takes about half the time: word indexes are built with a faster splitter that gives the same words, function texts are read in ranges, and the lanes and the model load side by side.
 - Search indexes of a changed project are built in the background after indexing instead of during the next question.
+- An English word with a Korean ending, as in "GPU에서", matches the English word.
 - `extract` reads an HTML page from the response it already has and opens the browser only when the page needs it (thanks to KoscheiiB, #18 and #19). Pages whose scripts add tables or later fragments still use the browser, and `refresh=true` always does.
 - Open the database again after a power cut when another program got the process ID of the old worker.
 - A request that meets the database worker while it stops goes to the next worker instead of failing.

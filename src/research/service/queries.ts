@@ -67,4 +67,13 @@ export async function runRetrievalLane<T>(
   }
 }
 
+const OTHER_SCRIPT = /[^\P{L}\p{Script=Latin}]/u;
+
+// Tells the caller how to find more when a question in another script came without an English wording.
+export function wordingHint(questions: Array<{ query: string; query_variants?: string[] }>): string | undefined {
+  const missing = questions.filter(({ query, query_variants = [] }) => OTHER_SCRIPT.test(query) && query_variants.every(value => OTHER_SCRIPT.test(value)));
+  return missing.length ? 'Stored text is often English, but no English wording was searched. If the answer is missing, search once more with query_variants: '
+    + 'an English version, and likely technical words or identifiers.' : undefined;
+}
+
 export const HANGUL = /\p{Script=Hangul}/u;
