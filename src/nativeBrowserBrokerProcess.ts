@@ -169,7 +169,7 @@ async function invoke(request: BrokerRequest): Promise<unknown> {
     return await browser.search(query, limit, { ...options, healing });
   }
   if (request.method === 'searchMany') {
-    const [queries, limit, options] = request.args as [string[], number, { locale?: string; aiAnswer?: boolean }];
+    const [queries, limit, options] = request.args as [string[], number, { locale?: string; aiAnswerFor?: number[] }];
     return await browser.searchMany(queries, limit, { ...options, healing });
   }
   if (request.method === 'scholar') {

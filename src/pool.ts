@@ -87,7 +87,7 @@ export class SearchPool {
 
   async runMany(queries: string[], limit = 10, opts?: SearchOptions): Promise<PoolSearchResult[]> {
     if (!this.warmed) await this.warm();
-    return Promise.all(queries.map((q) => this.searchOne(q, limit, opts)));
+    return Promise.all(queries.map((q, index) => this.searchOne(q, limit, { ...opts, aiAnswer: opts?.aiAnswerFor?.includes(index) })));
   }
 
   async searchOne(query: string, limit: number, opts?: SearchOptions): Promise<PoolSearchResult> {

@@ -38,6 +38,8 @@ export interface SearchOptions {
   humanlike?: HumanlikeBehavior;
   // Also wait for Google's own answer above the results.
   aiAnswer?: boolean;
+  // The same for several queries, by position.
+  aiAnswerFor?: number[];
 }
 
 export interface SearchOutcome {

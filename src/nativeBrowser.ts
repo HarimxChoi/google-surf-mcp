@@ -308,7 +308,7 @@ export class NativeChromeBrowser implements NativeBrowserHandle {
           if (index >= queries.length) return;
           const query = queries[index];
           try {
-            rows[index] = { query, outcome: await this.searchOnPage(query, limit, opts, lane) };
+            rows[index] = { query, outcome: await this.searchOnPage(query, limit, { ...opts, aiAnswer: opts.aiAnswerFor?.includes(index) }, lane) };
           } catch (error) {
             if (error instanceof CaptchaError) {
               fatal = error;

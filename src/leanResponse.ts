@@ -84,6 +84,9 @@ export function leanExtract(result: CallToolResult, mode = 'full'): CallToolResu
   if (!usable(result) || mode === 'metadata') return result;
   const { evidence_spans: spans, ...row } = without(result.structuredContent, ['elapsed_ms', 'body_expires_at', 'captured_length', 'length', 'creator', 'producer', 'created_at', 'modified_at']);
   if (row.canonical_url && samePage(row.canonical_url, row.url)) delete row.canonical_url;
+  // The text says it better than the description that the page gives of itself.
+  if (row.content) for (const name of ['description', 'excerpt', 'extraction_provenance', 'content_format']) delete row[name];
+  if (empty(row.meta)) delete row.meta;
   return answer({ ...row, ...(Array.isArray(spans) ? { evidence_ranges: list(spans).map(({ start, end }) => [start, end]) } : {}) });
 }
 

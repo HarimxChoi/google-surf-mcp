@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { KnowledgeBundle } from '../contracts.js';
 import { usableEvidence } from '../../extractionQuality.js';
 import { readExtractionProvenance } from '../../extractionProvenance.js';
-import { readDocumentSourceMap, remapDocumentSourceMap, sliceDocumentSourceMaps } from '../../documentSourceMap.js';
+import { readDocumentSourceMap, remapDocumentSourceMap, sliceDocumentSourceMaps, type DocumentSourceMap } from '../../documentSourceMap.js';
 import { MAX_RESEARCH_CAPTURE_CHARS } from '../../searchLimits.js';
 import type { CaptureResult, ResearchReceipt, ResearchSearchContext, SearchEventRecord } from '../contracts.js';
 import { documentChunks } from '../documentChunks.js';
@@ -22,6 +22,8 @@ interface CaptureInput {
   queries?: string[];
   payload: Record<string, unknown>;
 }
+
+export interface StoredPage { url: string; title: string; content: string; captured_at: string; source_map?: DocumentSourceMap }
 
 function canonicalUrl(value: string): string | undefined {
   try {
@@ -316,6 +318,20 @@ export abstract class ServiceCapture extends ServiceSearch {
       .map(({ similarity: _similarity, eventIndex: _eventIndex, ...entry }) => entry);
     return prior_searches.length || ontology_terms.length || assertions.length
       ? { prior_searches, ...(ontology_terms.length ? { ontology_terms } : {}), ...(assertions.length ? { assertions } : {}) } : undefined;
+  }
+
+  // The text of a page that this project already read, so that a second look needs no download.
+  async storedPage(projectIdValue: string | undefined, address: string, maxAgeMs: number): Promise<StoredPage | undefined> {
+    const url = canonicalUrl(address);
+    if (!this.options.enabled || !url) return undefined;
+    const project = await this.ensureProject(projectIdValue), id = documentId(url);
+    const page = await this.store.getProjectEvidenceSource(project.project_id, id);
+    if (page?.source_kind !== 'document' || !page.text) return undefined;
+    const captured_at = await this.store.documentTextTime(id, page.chunk_set_id);
+    if (!captured_at || Date.now() - Date.parse(captured_at) > maxAgeMs) return undefined;
+    // The title was put in front of the text for searching.
+    const content = page.text.startsWith(`${page.title}\n`) ? page.text.slice(page.title.length + 1) : page.text;
+    return { url, title: page.title, content, captured_at, source_map: remapDocumentSourceMap(page.source_map, page.text, content, page.text.length - content.length, 0) };
   }
 
   async capture(input: CaptureInput): Promise<ResearchReceipt> {

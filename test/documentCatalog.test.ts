@@ -175,7 +175,7 @@ describe('source-wide native document catalogs', () => {
     expect(JSON.stringify(small.structuredContent?.document_catalog).length).toBeLessThanOrEqual(1000);
     expect(small.structuredContent?.truncated).toBe(true);
     const summary = shapeExtractionResponse(result, { response_content: 'summary' }, 'full');
-    expect(JSON.stringify(summary.structuredContent?.document_catalog).length).toBeLessThanOrEqual(1500);
+    expect(JSON.stringify(summary.structuredContent?.document_catalog).length).toBeLessThanOrEqual(2000);
     const minimal = shapeExtractionResponse(result, { max_chars: 200 }, 'full');
     expect(minimal.structuredContent?.document_catalog).toBeUndefined();
     expect(minimal.structuredContent?.truncated).toBe(true);

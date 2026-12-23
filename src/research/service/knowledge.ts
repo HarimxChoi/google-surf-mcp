@@ -1,3 +1,4 @@
+import { withoutLinkTargets } from '../../readingText.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { cleanAssertionContext, renderLiteralAnswer } from '../answerEvidence.js';
 import type { EvidenceReference, LiteralAnswerInput } from '../contracts.js';
@@ -460,7 +461,13 @@ export abstract class ServiceKnowledge extends ServiceProjects {
       throw new Error('revision applies only to versioned catalog records; omit it for captured documents and local sources');
     }
     const body = record.body ?? ('record' in record && record.record ? stableJson(record.record) : '');
-    const match = body.indexOf(input.quote);
+    let match = body.indexOf(input.quote);
+    if (match < 0) {
+      // Replies show a text without the addresses of its links. The stored words are what is kept as the quote.
+      const reading = withoutLinkTargets(body), shown = reading.text.indexOf(input.quote);
+      const span = shown < 0 ? undefined : reading.toStored({ start: shown, end: shown + input.quote.length });
+      if (span && span.end - span.start <= 5_000) { match = span.start; input = { ...input, quote: body.slice(span.start, span.end) }; }
+    }
     if (match < 0) throw new Error('quote not found in the stored record page; copy an exact quote and set body_offset for later pages');
     const start = (record.body_span?.start ?? offset) + Buffer.byteLength(body.slice(0, match), 'utf8');
     const sourceType = 'asset' in record ? 'catalog' : 'source' in record ? 'source'

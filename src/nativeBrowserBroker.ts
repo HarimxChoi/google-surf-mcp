@@ -161,7 +161,7 @@ export class SharedNativeBrowser implements NativeBrowserHandle {
     limit: number,
     opts: SearchOptions = {},
   ): Promise<Array<{ query: string; outcome?: SearchOutcome; error?: string }>> {
-    return await this.call('searchMany', [queries, limit, { locale: opts.locale, aiAnswer: opts.aiAnswer }]) as Array<{
+    return await this.call('searchMany', [queries, limit, { locale: opts.locale, aiAnswerFor: opts.aiAnswerFor }]) as Array<{
       query: string;
       outcome?: SearchOutcome;
       error?: string;

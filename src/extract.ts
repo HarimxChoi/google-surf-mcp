@@ -1,3 +1,4 @@
+import { MAX_RESEARCH_CAPTURE_CHARS } from './searchLimits.js';
 import { isUtf8 } from 'node:buffer';
 import { createRequire } from 'node:module';
 import { lookup } from 'node:dns/promises';
@@ -57,6 +58,8 @@ export interface ExtractResult extends DocumentMetadata {
   document_format?: 'docx' | 'pptx' | 'hwp' | 'hwpx';
   document_catalog?: DocumentCatalog;
   contains_sensitive_content?: boolean;
+  // Set for a text that comes from the store.
+  captured_at?: string;
   error?: string;
 }
 
@@ -180,6 +183,8 @@ interface DiscoveryResult {
   metadata?: DocumentMetadata;
   finalUrl?: string;
   html?: { body: Buffer; charset?: string };
+  // What the page says about itself, for a short look at a page whose text cannot be read without a browser.
+  described?: ExtractResult;
 }
 
 class SourceSizeError extends Error {}
@@ -394,13 +399,14 @@ async function discoverViaFetch(
     }
   }
 
+  let described: ExtractResult | undefined;
   if (metaAbstract) {
     const quality = classifyExtractedText(metadata.title ?? '', metaAbstract.content);
     if (quality.extraction_quality === 'blocked' || quality.extraction_quality === 'consent_required') {
       return { result: { url: r.finalUrl, ...metadata, ...quality, error: quality.quality_reason } };
     }
     const content = metaAbstract.content.slice(0, maxChars);
-    return { result: {
+    described = {
       url: r.finalUrl,
       ...metadata,
       content,
@@ -409,7 +415,7 @@ async function discoverViaFetch(
       source_length: metaAbstract.content.length,
       truncated: metaAbstract.content.length > maxChars,
       extraction_quality: 'meta_abstract',
-    } };
+    };
   }
 
   if (mode === 'metadata') {
@@ -422,7 +428,7 @@ async function discoverViaFetch(
     } };
   }
 
-  return { result: null, metadata, finalUrl: r.finalUrl, html: { body: r.buf, charset } };
+  return { result: null, metadata, finalUrl: r.finalUrl, html: { body: r.buf, charset }, ...(described ? { described } : {}) };
 }
 
 const STATIC_HTML_MIN_CHARS = 300;
@@ -532,8 +538,12 @@ export async function extract(
   }
   if (mode === 'metadata') return { url, extraction_quality: 'metadata_only' };
 
-  const parsed = opts.render ? null : await extractStaticHtml(url, discovery, maxChars, fence).catch(() => null);
-  if (parsed && !parsed.partial) return parsed.result;
+  // The page is here already, so a short look reads and keeps all of it. Only the reply is short.
+  const short = mode === 'abstract', parsed = opts.render ? null
+    : await extractStaticHtml(url, discovery, short ? MAX_RESEARCH_CAPTURE_CHARS : maxChars, fence).catch(() => null);
+  if (parsed && (short || !parsed.partial)) return parsed.result;
+  // The description that the page gives of itself is enough for a short look and needs no browser.
+  if (discovery.described) return discovery.described;
   const rendered = await renderPage(ctx, url, discovery, maxChars, navTimeoutMs, fence);
   // Scripts can also hide text that the HTML has. A much shorter reading does not replace the article.
   return parsed && (rendered.error || (rendered.source_length ?? 0) < parsed.result.source_length! * 0.8) ? parsed.result : rendered;

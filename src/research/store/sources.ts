@@ -449,7 +449,7 @@ export abstract class SourceStore extends JobStore {
   }
 
   async getProjectEvidenceSource(projectId: string, recordId: string): Promise<{
-    source_kind: 'source' | 'document'; title: string; url: string; text: string; source_map?: DocumentSourceMap;
+    source_kind: 'source' | 'document'; title: string; url: string; text: string; source_map?: DocumentSourceMap; chunk_set_id?: string;
   } | undefined> {
     const db = await this.open();
     const entry = await db.select<ProjectSourceEntryRecord & { active?: boolean }>(
@@ -484,8 +484,17 @@ export abstract class SourceStore extends JobStore {
       throw new Error('document snapshot changed or is incomplete; retry after capture finishes');
     }
     const mapId = membership.source_map_id === undefined ? document.source_map_id : membership.source_map_id;
-    return { ...base, text,
+    return { ...base, text, chunk_set_id: membership.active_chunk_set_id,
       source_map: mapId ? readDocumentSourceMap(await this.getDocumentSourceMap(mapId), text) : undefined };
+  }
+
+  // When the text that is searched now was written.
+  async documentTextTime(documentId: string, chunkSetId?: string): Promise<string | undefined> {
+    const [times] = await (await this.open()).query<[string[]]>(
+      `SELECT VALUE updated_at FROM chunk WHERE document_id = $document_id AND chunk_set_id = ${chunkSetId ? '$chunk_set_id' : 'NONE'} LIMIT 1`,
+      { document_id: documentId, ...(chunkSetId ? { chunk_set_id: chunkSetId } : {}) },
+    ).collect();
+    return times[0];
   }
 
   async listCodeSourceEntries(projectId: string, code = true): Promise<CodeSourceManifestEntry[]> {

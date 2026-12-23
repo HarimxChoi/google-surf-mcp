@@ -3,7 +3,7 @@
 ## [1.2.0]
 
 ### Added
-- `search` and `search_parallel` return Google's AI answer as `ai_answer` when Google shows one, with the pages it names as numbered sources. It is shortened to fit the reply, and parallel queries share a fixed amount. A search waits up to 4.5 seconds for it, and not at all when Google prepares none. `SURF_AI_ANSWER=false` turns it off.
+- `search` and `search_parallel` return Google's AI answer as `ai_answer` when Google shows one, with the pages it names as numbered sources. It is shortened to fit the reply. `search_parallel` reads it for the first query, or for up to three chosen with `ai_answer_for`. A search waits up to 4.5 seconds for it, and not at all when Google prepares none. `SURF_AI_ANSWER=false` turns it off.
 - `SURF_RESEARCH_FAST_SEARCH` (on by default): search one or several projects from indexes in memory with a copy on disk, find code by the words of its functions, files and settings, and compare all document vectors exactly.
 - Local search over several projects ranks matches of the same kind together by score, and adds what the other projects know about the same paper, address or named entity.
 - `memory compact` cleans and rebuilds the local database in one run without touching the old copy: it drops unused rows, merges repeated facts, deletes failed and outdated jobs, indexes everything that is not indexed yet and builds graphs and search files again.
@@ -45,6 +45,11 @@
 - Resume a failed catalog-index job through queued/running on idempotent replay without creating a new catalog revision or operation.
 
 ### Changed
+- `extract` stores the whole text and returns its main points: the passages for `query`, or the beginning and what each section is about. `max_chars` sets the length, and `response_content=full` returns the text from its beginning as before.
+- A page that a project read within a day comes from the store instead of the web, also after a restart. `refresh=true` downloads it again.
+- `extract_mode=abstract` and `mode=abstract` read the text of the downloaded page instead of only the description it gives of itself.
+- Replies leave out the addresses of links and pictures inside a text, and the layout spaces of PDF text. `links=true` keeps the addresses. Offsets and stored quotes still refer to the stored text.
+- Every query is searched once a day. `search` and `search_parallel` share the results, a whole page of them is kept for later requests, and only queries without results are sent again.
 - Answers of the search tools, `extract` and project reads leave out repeated ids, hashes, offsets, timings and other figures that no next step uses. `meta` appears only when something needs attention. `SURF_RESPONSE_DETAILS=true` returns everything, and `google-surf-collect` sets it for its files.
 - `project_memory_search` gives the first three results more text than the rest and shortens texts before it leaves out results, so all requested results arrive in a smaller answer.
 - `extract` returns `evidence_ranges` pairs, which `exclude_ranges` accepts, instead of `evidence_spans`.
