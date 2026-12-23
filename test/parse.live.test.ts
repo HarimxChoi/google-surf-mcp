@@ -111,6 +111,7 @@ describe('live SERP fixture with opaque redirect links', () => {
       title: 'Model Context Protocol',
       url: 'https://www.google.com/goto?url=opaque-token',
       description: 'An open standard for connecting AI applications to external systems.',
+      site: 'modelcontextprotocol.io',
     }]);
     expect(out.signals.externalLinkCount).toBe(1);
   });

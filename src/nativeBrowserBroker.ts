@@ -153,7 +153,7 @@ export class SharedNativeBrowser implements NativeBrowserHandle {
   }
 
   async search(query: string, limit: number, opts: SearchOptions = {}): Promise<SearchOutcome> {
-    return await this.call('search', [query, limit, { locale: opts.locale }]) as SearchOutcome;
+    return await this.call('search', [query, limit, { locale: opts.locale, aiAnswer: opts.aiAnswer }]) as SearchOutcome;
   }
 
   async searchMany(
@@ -161,7 +161,7 @@ export class SharedNativeBrowser implements NativeBrowserHandle {
     limit: number,
     opts: SearchOptions = {},
   ): Promise<Array<{ query: string; outcome?: SearchOutcome; error?: string }>> {
-    return await this.call('searchMany', [queries, limit, { locale: opts.locale }]) as Array<{
+    return await this.call('searchMany', [queries, limit, { locale: opts.locale, aiAnswer: opts.aiAnswer }]) as Array<{
       query: string;
       outcome?: SearchOutcome;
       error?: string;

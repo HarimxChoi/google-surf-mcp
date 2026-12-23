@@ -268,7 +268,7 @@ try {
   }
   // The tool list is part of every conversation that uses it.
   const listed_bytes = Object.fromEntries(listed.tools.map(tool => [tool.name, Buffer.byteLength(JSON.stringify([tool.description, tool.inputSchema]))]));
-  for (const [name, limit] of Object.entries({ search: 6_500, search_parallel: 6_500, extract: 5_500, project_memory_search: 9_000, project_memory: 41_000 })) {
+  for (const [name, limit] of Object.entries({ search: 6_800, search_parallel: 6_800, extract: 5_500, project_memory_search: 9_000, project_memory: 33_000 })) {
     if (listed_bytes[name] > limit) throw new Error(`${name} takes ${listed_bytes[name]} bytes in the tool list, more than ${limit}`);
   }
   for (const phrase of [

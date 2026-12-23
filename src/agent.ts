@@ -12,8 +12,10 @@ import {
   scholarSearch, ScholarRateLimitError, type ScholarResult,
 } from './scholar.js';
 import {
-  SearchApiClient, SearchApiConfigError, SearchApiError, type SearchApiHandle,
+  SearchApiClient, SearchApiConfigError, SearchApiError, type SearchApiHandle, type GooglePage,
 } from './searchApi.js';
+import type { AiAnswer } from './aiAnswer.js';
+import { isGoogleLink, resolveGoogleResultUrl } from './googleLinks.js';
 import { formatToolResponse, toErrorInfo } from './response.js';
 import { enforceSearchSiteScope } from './searchScope.js';
 import { runtimeIdentity } from './runtimeIdentity.js';
@@ -285,11 +287,11 @@ async function runSearchTool(
   if (configError) return configError;
 
   const cacheKey = providerCacheKey(deps, query, limit, mode);
-  const cached = await deps.cache.get<{ results: SearchResult[]; meta: any }>('search', cacheKey);
+  const cached = await deps.cache.get<{ results: SearchResult[]; ai_answer?: AiAnswer; meta: any }>('search', cacheKey);
   if (cached) {
     deps.tel.record('cache.hit', { tool: 'search', namespace: 'search' }).catch(() => {});
     return formatToolResponse(
-      { query, results: cached.results, elapsed_ms: Date.now() - t0 },
+      { query, ...(cached.ai_answer && deps.config.aiAnswer ? { ai_answer: cached.ai_answer } : {}), results: cached.results, elapsed_ms: Date.now() - t0 },
       undefined,
       { ...cached.meta, provider: cached.meta.provider ?? 'browser', cache: 'hit' },
     );
@@ -318,6 +320,7 @@ async function runSearchTool(
       ? await deps.nativeBrowser.search(query, limit, {
         locale: deps.config.locale,
         healing: deps.healing,
+        aiAnswer: deps.config.aiAnswer,
       })
       : await executeSeqWithCascade(deps, async (ctx) => {
         const page = (await ctx.pages())[0] ?? (await ctx.newPage());
@@ -326,6 +329,7 @@ async function runSearchTool(
           locale: deps.config.locale,
           healing: deps.healing,
           humanlike,
+          aiAnswer: deps.config.aiAnswer,
         });
         await humanlike?.simulateBrowsing(page, []).catch(() => {});
         return result;
@@ -353,7 +357,7 @@ async function runSearchTool(
       dropped_reasons: outcome.dropped_reasons,
       ...(outcome.degraded_reasons?.length ? { degraded_reasons: outcome.degraded_reasons } : {}),
     };
-    await deps.cache.set('search', cacheKey, { results: outcome.results, meta }, deps.config.cacheTtlSearchMs);
+    await deps.cache.set('search', cacheKey, { results: outcome.results, ai_answer: outcome.ai_answer, meta }, deps.config.cacheTtlSearchMs);
 
     deps.tel.record('search.outcome', {
       tool: 'search',
@@ -364,7 +368,7 @@ async function runSearchTool(
     }).catch(() => {});
 
     return formatToolResponse(
-      { query, results: outcome.results, elapsed_ms: Date.now() - t0 },
+      { query, ...(outcome.ai_answer ? { ai_answer: outcome.ai_answer } : {}), results: outcome.results, elapsed_ms: Date.now() - t0 },
       undefined,
       { ...meta, cache: 'miss' },
     );
@@ -391,9 +395,9 @@ async function runSearchApiGoogle(
   t0: number,
   fallbackReason?: string,
 ): Promise<CallToolResult> {
-  const results = await searchApi(deps).searchGoogle(query, limit, deps.config.locale);
+  const { results, ai_answer } = await googlePage(query, limit, deps);
   const meta = providerMeta('searchapi-google-v1', fallbackReason);
-  await deps.cache.set('search', cacheKey, { results, meta }, deps.config.cacheTtlSearchMs);
+  await deps.cache.set('search', cacheKey, { results, ai_answer, meta }, deps.config.cacheTtlSearchMs);
   deps.tel.record('search.outcome', {
     tool: 'search',
     provider: 'searchapi',
@@ -402,10 +406,15 @@ async function runSearchApiGoogle(
     elapsedMs: Date.now() - t0,
   }).catch(() => {});
   return formatToolResponse(
-    { query, results, elapsed_ms: Date.now() - t0 },
+    { query, ...(ai_answer ? { ai_answer } : {}), results, elapsed_ms: Date.now() - t0 },
     undefined,
     { ...meta, cache: 'miss' },
   );
+}
+
+async function googlePage(query: string, limit: number, deps: Deps): Promise<GooglePage> {
+  const { results, ai_answer } = await searchApi(deps).searchGoogle(query, limit, deps.config.locale);
+  return { results, ...(ai_answer && deps.config.aiAnswer ? { ai_answer } : {}) };
 }
 
 function searchApi(deps: Deps): SearchApiHandle {
@@ -687,6 +696,7 @@ async function runSearchParallelTool(
           locale: deps.config.locale,
           healing: deps.healing,
           humanlike: makeHumanlike(deps),
+          aiAnswer: deps.config.aiAnswer,
         });
       }, queries[0]);
 
@@ -741,6 +751,7 @@ async function runNativeParallel(
   const rows = await deps.nativeBrowser!.searchMany(queries, limit, {
     locale: deps.config.locale,
     healing: deps.healing,
+    aiAnswer: deps.config.aiAnswer,
   });
   return rows.map(({ query, outcome, error }) => outcome ? {
     query,
@@ -748,6 +759,7 @@ async function runNativeParallel(
     dropped: outcome.dropped,
     dropped_reasons: outcome.dropped_reasons,
     degraded_reasons: outcome.degraded_reasons,
+    ai_answer: outcome.ai_answer,
   } : { query, results: [], error });
 }
 
@@ -760,7 +772,7 @@ async function runSearchApiParallel(
   return await Promise.all(queries.map(async (query) => {
     try {
       return {
-        query, results: await searchApi(deps).searchGoogle(query, limit, deps.config.locale),
+        query, ...await googlePage(query, limit, deps),
         provider: 'searchapi' as const,
         ...(fallbackReason ? { fallback_reason: fallbackReason } : {}),
       };
@@ -809,7 +821,16 @@ export async function extractTool(
   deps: Deps,
 ): Promise<CallToolResult> {
   const t0 = Date.now();
-  const url = input.url.trim();
+  let url = input.url.trim();
+  if (isGoogleLink(url)) {
+    const page = await resolveGoogleResultUrl(url);
+    if (!page) return formatToolResponse(null, {
+      code: 'ADDRESS_HIDDEN', message: 'Google asks a person to confirm this link before it shows the page', retryable: false,
+      user_action: 'Open the link in a browser, or search for the title to find another address of the page.',
+    });
+    input = { ...input, url: page };
+    url = page;
+  }
   const cached = readCachedExtraction(input, deps);
   if (cached) return cached;
   const mode: ExtractMode = input.mode ?? 'full';
@@ -915,7 +936,7 @@ function selectUniqueUrls(rows: ExtractableRow[], limit: number): {
   const urls: string[] = [];
   const seen = new Set<string>();
   for (const row of rows) {
-    if (typeof row.url !== 'string') continue;
+    if (typeof row.url !== 'string' || isGoogleLink(row.url)) continue;
     const key = extractionUrlKey(row.url);
     if (seen.has(key)) continue;
     seen.add(key);

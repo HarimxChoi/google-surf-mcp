@@ -1,3 +1,4 @@
+import { isGoogleLink } from '../../googleLinks.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { KnowledgeBundle } from '../contracts.js';
 import { usableEvidence } from '../../extractionQuality.js';
@@ -144,7 +145,8 @@ function captureRows(input: CaptureInput): CaptureResult[] {
     const url = typeof row.url === 'string'
       ? row.url
       : typeof row.full_text_url === 'string' ? row.full_text_url : scholarFallback;
-    if (typeof row.title !== 'string' || !url) return [];
+    // Google's redirect links expire and say nothing about the page, so they are no identity for a stored source.
+    if (typeof row.title !== 'string' || !url || isGoogleLink(url)) return [];
     return [{
       title: row.title,
       url,

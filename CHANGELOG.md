@@ -3,6 +3,7 @@
 ## [1.2.0]
 
 ### Added
+- `search` and `search_parallel` return Google's AI answer as `ai_answer` when Google shows one, with the pages it names as numbered sources. It is shortened to fit the reply, and parallel queries share a fixed amount. A search waits up to 4.5 seconds for it, and not at all when Google prepares none. `SURF_AI_ANSWER=false` turns it off.
 - `SURF_RESEARCH_FAST_SEARCH` (on by default): search one or several projects from indexes in memory with a copy on disk, find code by the words of its functions, files and settings, and compare all document vectors exactly.
 - Local search over several projects ranks matches of the same kind together by score, and adds what the other projects know about the same paper, address or named entity.
 - `memory compact` cleans and rebuilds the local database in one run without touching the old copy: it drops unused rows, merges repeated facts, deletes failed and outdated jobs, indexes everything that is not indexed yet and builds graphs and search files again.
@@ -13,6 +14,7 @@
 - `meta.search_hint` asks for an English wording when a question in another script comes without one.
 
 ### Fixed
+- Keep search results whose address Google hides behind a redirect link. They were dropped before. Links are now followed one at a time until Google asks to verify the visitor; the rest keep the Google link and the name of the site. They are not stored as sources, and `extract` answers `ADDRESS_HIDDEN` when Google does not open one.
 - The first search of a large project takes about half the time: word indexes are built with a faster splitter that gives the same words, function texts are read in ranges, and the lanes and the model load side by side.
 - Search indexes of a changed project are built in the background after indexing instead of during the next question.
 - An English word with a Korean ending, as in "GPU에서", matches the English word.
@@ -46,7 +48,8 @@
 - Answers of the search tools, `extract` and project reads leave out repeated ids, hashes, offsets, timings and other figures that no next step uses. `meta` appears only when something needs attention. `SURF_RESPONSE_DETAILS=true` returns everything, and `google-surf-collect` sets it for its files.
 - `project_memory_search` gives the first three results more text than the rest and shortens texts before it leaves out results, so all requested results arrive in a smaller answer.
 - `extract` returns `evidence_ranges` pairs, which `exclude_ranges` accepts, instead of `evidence_spans`.
-- Shorter tool descriptions and input schemas; the smoke check limits their size.
+- Shorter tool descriptions and input schemas; the smoke check limits their size. Repeated forms of `project_memory` are listed once and still checked in full.
+- Write receipts leave out what repeats the request.
 - The tool descriptions ask for short plain Google queries, with `site:` or quotes only when a plain search is not enough.
 - Update MCP, HTTP, validation, PDF, browser and test dependencies; refresh transitive security patches without changing the SurrealDB engine or Tree-sitter ABI.
 - Require Node.js 22.12+ and test Node 22/24 on both Linux and Windows with current GitHub Actions runtimes.

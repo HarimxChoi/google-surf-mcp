@@ -2,6 +2,8 @@ export interface SearchResult {
   title: string;
   url: string;
   description: string;
+  // Given when Google hides the address: `url` is then its redirect link.
+  site?: string;
 }
 
 export interface SearchResponse {
@@ -113,6 +115,7 @@ export type ErrorCode =
   | 'QUERY_CANCELLED'
   | 'EXTRACT_FAILED'
   | 'PRIVATE_ADDRESS'
+  | 'ADDRESS_HIDDEN'
   | 'PROFILE_MISSING'
   | 'PARSER_STALE'
   | 'RATE_LIMITED'

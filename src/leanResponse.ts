@@ -1,3 +1,4 @@
+import { fitAiAnswer, replyChars, type AiAnswer } from './aiAnswer.js';
 import { formatToolResponse, type CallToolResult } from './response.js';
 
 type Fields = Record<string, unknown>;
@@ -64,15 +65,17 @@ const answer = (data: Fields): CallToolResult => formatToolResponse(Object.fromE
 // `search`, `search_parallel` and `project_memory_search`.
 export function leanSearch(result: CallToolResult, input: { request_id?: string; include_project_ids?: string[]; all_projects?: boolean }): CallToolResult {
   if (!usable(result)) return result;
-  const { elapsed_ms: _elapsed, query: _query, results, groups, meta, ...data } = result.structuredContent;
+  const { elapsed_ms: _elapsed, query: _query, results, groups, meta, ai_answer, ...data } = result.structuredContent;
   const oneProject = !input.all_projects && !input.include_project_ids?.length;
   const rows = (value: unknown) => list(value).map(row => leanRow(row, oneProject));
+  const nested = list(results).some(row => Array.isArray(row.results)), chars = replyChars(nested ? list(results).length : 1);
+  const answered = (value: unknown) => value ? { ai_answer: fitAiAnswer(value as AiAnswer, chars) } : {};
   const group = (value: Fields): Fields => {
-    const { results: found, ...about } = without(value, ['provider', 'elapsed_ms', 'timings', 'candidate_counts', 'result_bytes', 'truncated', 'request_id']);
-    return { ...Object.fromEntries(Object.entries(about).filter(([name, entry]) => name === 'query' || !empty(entry))), results: rows(found) };
+    const { results: found, ai_answer: own, ...about } = without(value, ['provider', 'elapsed_ms', 'timings', 'candidate_counts', 'result_bytes', 'truncated', 'request_id']);
+    return { ...Object.fromEntries(Object.entries(about).filter(([name, entry]) => name === 'query' || !empty(entry))), ...answered(own), results: rows(found) };
   };
-  const nested = list(results).some(row => Array.isArray(row.results)), left = leanMeta(meta, input);
-  return answer({ ...data, ...(results ? { results: nested ? list(results).map(group) : rows(results) } : {}),
+  const left = leanMeta(meta, input);
+  return answer({ ...data, ...answered(ai_answer), ...(results ? { results: nested ? list(results).map(group) : rows(results) } : {}),
     ...(groups ? { groups: list(groups).map(row => without(group(row), ['query'])) } : {}), ...(empty(left) ? {} : { meta: left }) });
 }
 
@@ -96,7 +99,18 @@ function leanRecord(value: Fields): Fields {
     ...(object(value.artifact_span).total === 0 ? { artifact_span: undefined } : {}) };
 }
 
-// `project_memory`: reads of projects and records.
+// What a writer needs next: the record, its revision, whether the text arrived, and the index job.
+function leanReceipt(value: unknown): Fields {
+  const receipt = object(value);
+  if (!receipt.record_id) return receipt;
+  return Object.fromEntries(Object.entries(without(receipt, ['request_hash', 'operation_id', 'idempotency_key', 'project_id', 'committed_at', 'previous_revision_id',
+    'previous_revision', 'stored_fields', 'readback', 'applied_this_request', ...(receipt.changed === true ? ['changed'] : []),
+    ...(receipt.body_bytes_received === receipt.body_bytes_stored ? ['body_bytes_received'] : []),
+    ...(receipt.artifact_references_received === receipt.artifact_references_stored ? ['artifact_references_received', 'artifact_references_stored'] : [])]))
+    .filter(([name, entry]) => name === 'changed' || !empty(entry)));
+}
+
+// `project_memory`: reads of projects and records, and receipts of writes.
 export function leanProjectMemory(result: CallToolResult, input: { action?: string; detail_level?: string }): CallToolResult {
   if (!usable(result) || input.detail_level === 'full') return result;
   const data = result.structuredContent;
@@ -110,6 +124,10 @@ export function leanProjectMemory(result: CallToolResult, input: { action?: stri
   if (input.action === 'get' && data.record) return answer({ ...data, record: leanRecord(object(data.record)) });
   if (input.action === 'get_batch' && Array.isArray(data.records)) {
     return answer({ ...data, records: list(data.records).map(row => row.record ? { ...row, record: leanRecord(object(row.record)) } : row) });
+  }
+  if (data.receipt) return answer({ ...data, receipt: leanReceipt(data.receipt) });
+  if (input.action === 'record_batch' && Array.isArray(data.results)) {
+    return answer({ ...data, results: list(data.results).map(row => row.receipt ? { ...row, receipt: leanReceipt(row.receipt) } : row) });
   }
   if (input.action === 'context' && data.context) {
     const context = object(data.context);

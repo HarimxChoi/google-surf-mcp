@@ -1,13 +1,16 @@
 import type { ScholarResult } from './scholar.js';
 import type { SearchResult } from './types.js';
+import { completeAiAnswer, type AiAnswer } from './aiAnswer.js';
 
 const SEARCH_API_ENDPOINT = 'https://www.searchapi.io/api/v1/search';
 const SEARCH_API_TIMEOUT_MS = 30_000;
 
 type JsonObject = Record<string, any>;
 
+export interface GooglePage { results: SearchResult[]; ai_answer?: AiAnswer }
+
 export interface SearchApiHandle {
-  searchGoogle(query: string, limit: number, locale: string): Promise<SearchResult[]>;
+  searchGoogle(query: string, limit: number, locale: string): Promise<GooglePage>;
   searchScholar(query: string, limit: number, locale: string): Promise<ScholarResult[]>;
 }
 
@@ -72,6 +75,18 @@ export function mapSearchApiGoogleResults(body: JsonObject, limit: number): Sear
   }).slice(0, limit);
 }
 
+// The answer when it is part of the results. Fetching a later one by its token would be a second paid request.
+export async function mapSearchApiAnswer(body: JsonObject): Promise<AiAnswer | undefined> {
+  const markdown = text(body.ai_overview?.markdown);
+  if (!markdown) return undefined;
+  const rows: JsonObject[] = Array.isArray(body.ai_overview.reference_links) ? body.ai_overview.reference_links : [];
+  const links = rows.map(row => ({ title: text(row.title) ?? text(row.source) ?? '', url: text(row.link) ?? '' }));
+  const places = new Map(rows.map((row, place) => [String(row.index ?? place), place + 1]));
+  // References are written as [0](address), and listed again at the end.
+  return await completeAiAnswer({ links, text: markdown.replace(/^\[\[\d+\] - .*\]\(\S+\)$/gm, '')
+    .replace(/ ?\[(\d+)\]\(\S+?\)(?=\s|$)/g, (_, index) => places.has(index) ? ` [${places.get(index)}]` : '') });
+}
+
 export function mapSearchApiScholarResults(body: JsonObject, limit: number): ScholarResult[] {
   const rows = Array.isArray(body.organic_results) ? body.organic_results : [];
   return rows.flatMap((row: JsonObject, index: number) => {
@@ -130,8 +145,9 @@ export class SearchApiClient implements SearchApiHandle {
     private readonly fetchFn: typeof fetch = fetch,
   ) {}
 
-  async searchGoogle(query: string, limit: number, locale: string): Promise<SearchResult[]> {
+  async searchGoogle(query: string, limit: number, locale: string): Promise<GooglePage> {
     const results: SearchResult[] = [];
+    let ai_answer: AiAnswer | undefined;
     const pageCount = Math.ceil(limit / 10);
     for (let page = 1; page <= pageCount; page++) {
       const body = await this.request('google', {
@@ -140,8 +156,9 @@ export class SearchApiClient implements SearchApiHandle {
         ...localeParams(locale, true),
       });
       results.push(...mapSearchApiGoogleResults(body, 10));
+      if (page === 1) ai_answer = await mapSearchApiAnswer(body).catch(() => undefined);
     }
-    return results.slice(0, limit);
+    return { results: results.slice(0, limit), ...(ai_answer ? { ai_answer } : {}) };
   }
 
   async searchScholar(query: string, limit: number, locale: string): Promise<ScholarResult[]> {

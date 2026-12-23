@@ -1,3 +1,4 @@
+import type { AiAnswer } from './aiAnswer.js';
 import type { BrowserContext } from 'playwright';
 import { launch, cloneProfile, getPage, cleanupOrphanProfiles, PROFILE_MAIN } from './browser.js';
 import { search, CaptchaError, type SearchOptions } from './search.js';
@@ -28,6 +29,7 @@ export interface PoolSearchResult {
   dropped?: number;
   dropped_reasons?: ResultClassification[];
   degraded_reasons?: string[];
+  ai_answer?: AiAnswer;
   provider?: 'browser' | 'searchapi';
   fallback_reason?: string;
   error?: string;
@@ -100,6 +102,7 @@ export class SearchPool {
         dropped: outcome.dropped,
         dropped_reasons: outcome.dropped_reasons,
         degraded_reasons: outcome.degraded_reasons,
+        ai_answer: outcome.ai_answer,
       };
     } catch (e) {
       if (e instanceof CaptchaError) throw e;

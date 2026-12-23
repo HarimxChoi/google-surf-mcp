@@ -50,6 +50,15 @@ describe('answers without figures a reader cannot use', () => {
     expect(data(leanProjectMemory(formatToolResponse({ record }), { action: 'get' })).record).toEqual({ asset: { asset_id: 'a' }, revision: { revision_id: 'a:v1', revision: 1, evidence_ids: ['e'] }, body: 'text' });
   });
 
+  it('keeps of a write receipt what the next step needs', () => {
+    const receipt = { record_id: 'r', revision_id: 'r:v2', revision: 2, previous_revision: 1, request_hash: 'h', idempotency_key: 'k', changed: true, truncated: false, omitted_fields: [],
+      body_bytes_received: 9, body_bytes_stored: 9, artifact_references_received: 2, artifact_references_stored: 1, index_job_id: 'j', index_state: 'queued' };
+    expect(data(leanProjectMemory(formatToolResponse({ receipt }), { action: 'record' })).receipt).toEqual({ record_id: 'r', revision_id: 'r:v2', revision: 2, body_bytes_stored: 9,
+      artifact_references_received: 2, artifact_references_stored: 1, index_job_id: 'j', index_state: 'queued' });
+    expect(data(leanProjectMemory(formatToolResponse({ results: [{ index: 0, status: 'failed', error: 'e' }, { index: 1, receipt: { ...receipt, changed: false } }] }), { action: 'record_batch' })).results)
+      .toEqual([{ index: 0, status: 'failed', error: 'e' }, { index: 1, receipt: expect.objectContaining({ changed: false }) }]);
+  });
+
   it('returns errors and, when asked to, all details unchanged', () => {
     const error = formatToolResponse(null, { code: 'INTERNAL', message: 'm', retryable: false });
     expect(leanSearch(error, {})).toBe(error);

@@ -39,6 +39,7 @@ export interface ParsedResult {
   title: string;
   url: string;
   description: string;
+  site?: string;
 }
 
 export interface ParseOutput {
@@ -147,11 +148,20 @@ export function parseResultsInBrowser(args: {
     seen.add(url);
 
     const sn = el.querySelector(args.strategy.snippetSelector);
+    // The line below the title shows where a redirect leads: an address, or for videos and forums a name.
+    let site: string | undefined;
+    if (wrappedGoogle) {
+      const shown = [...a.querySelectorAll('cite')].map(cite => cite.textContent || '').find(text => /^https?:\/\//.test(text));
+      try { site = shown ? new URL(shown.split(' ')[0]).hostname : undefined; } catch { /* not an address */ }
+      const lines = (a.innerText || '').split('\n').map(line => line.trim()).filter(line => line && line !== (t.textContent || '').trim());
+      site ??= lines[0]?.slice(0, 80);
+    }
 
     results.push({
       title: (t.textContent || '').trim(),
       url,
       description: (sn?.textContent || '').trim().replace(READ_MORE, '').slice(0, 600),
+      ...(site ? { site } : {}),
     });
     blockIndices.push(i);
 

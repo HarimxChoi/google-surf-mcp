@@ -165,11 +165,11 @@ async function invoke(request: BrokerRequest): Promise<unknown> {
   if (request.method === '$status') return { state: 'connected', pid: process.pid };
   const { browser, healing } = await getRuntime();
   if (request.method === 'search') {
-    const [query, limit, options] = request.args as [string, number, { locale?: string }];
+    const [query, limit, options] = request.args as [string, number, { locale?: string; aiAnswer?: boolean }];
     return await browser.search(query, limit, { ...options, healing });
   }
   if (request.method === 'searchMany') {
-    const [queries, limit, options] = request.args as [string[], number, { locale?: string }];
+    const [queries, limit, options] = request.args as [string[], number, { locale?: string; aiAnswer?: boolean }];
     return await browser.searchMany(queries, limit, { ...options, healing });
   }
   if (request.method === 'scholar') {
